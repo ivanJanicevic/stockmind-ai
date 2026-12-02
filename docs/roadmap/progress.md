@@ -1,0 +1,63 @@
+# Roadmap progress
+
+This file shows where the roadmap stands. Update it in the same PR that finishes a task:
+- set the task's status;
+- add its branch and commit;
+- note anything only partly done or left open;
+- recompute the totals at the bottom.
+
+**Statuses**
+
+| Status | Meaning |
+|---|---|
+| `not started` | No work yet. |
+| `implemented` | The code is committed on a branch, but tests have not been run and it is not merged. |
+| `verified` | Tests, typecheck and build pass on the branch. |
+| `merged` | The branch is merged into `main`. |
+| `partial` | Only part of the task's scope is done. The note says what is left and why. |
+| `blocked` | Waiting on an open question (OQ-xx), a decision, or a non-code dependency. |
+
+A task counts as **done** only once it is `merged`.
+
+Last updated: 2026-12-02
+
+## Done or in progress
+
+| Task | Status | Branch | Commit | Based on | Notes |
+|---|---|---|---|---|---|
+| [E01-T1](epics/E01-domain-extraction.md#e01-t1--monorepo-skeleton) Monorepo skeleton | implemented | `roadmap/E01-T1-monorepo` | `4743ca4` | `main` | npm workspaces; the prototype stays at the repo root. `package-lock.json` is not updated, because `npm install` failed with an auth error; run it before CI. |
+| [E01-T2](epics/E01-domain-extraction.md#e01-t2--remove-io-and-file-coupling-from-domain-code) Remove I/O coupling | implemented | `roadmap/E01-T2-domain-io` | `d437a2c` | T1 | Domain code is in `packages/domain/src`; `src/data/load.ts` is the fixture loader; root `rootDir` is `"."` and `start` is `node dist/src/index.js`. Known issue: `missingDocuments` matches by invoice number, so a case whose Invoice Clerk failed shows up as a missing document. |
+| [E01-T3](epics/E01-domain-extraction.md#e01-t3--typed-sourceref-provenance) Typed `SourceRef` | implemented | `roadmap/E01-T3-sourceref` | `9be1f28` | T2 | `formatRef` keeps the printed strings identical. A few rows that had no source now cite the whole file. `PaymentOrder.source` is still a string. |
+| [E01-T4](epics/E01-domain-extraction.md#e01-t4--money-and-quantity-types) Money and quantity types | partial | `roadmap/E01-T4-money` | `2930b81` | T2 | `Minor` (bigint para) and `decimal.js`, which needs `npm install`. The VAT rounding rule is configurable (default per line, half-up) and waits on **OQ-24**. |
+| [E01-T5](epics/E01-domain-extraction.md#e01-t5--serbian-validators-pib-mb-account-model-97) Serbian validators | partial | `roadmap/E01-T5-account-validation` | `ec45342` | T2 | Only the bank account is done (`normalizeAccount`, `validateAccount`, mod 97). The synthetic accounts and PDFs were patched to valid control digits by `scripts/fix-account-check-digits.ts`. PIB is a **verify** item; MB (**OQ-23**), model 97 (**OQ-21**) and the test fixtures (**OQ-46**) are open. |
+| [E01-T6](epics/E01-domain-extraction.md#e01-t6--remove-sorted-input-and-single-location-assumptions) Order and location | implemented | `roadmap/E01-T6-order-location` | `e1eedbe` | T2 | Functions sort their own input; `locationId` on sales and lots; the Belgrade business day is in `dates.ts` with a per-location cut-off. |
+| [E02-T1](epics/E02-agent-runtime.md#e02-t1--agentruntime-interface-and-task-registry) `AgentRuntime` interface | implemented | `roadmap/E02-T1-agent-runtime` | `462e8d6` | T2 | Interface only, with one module per task in `packages/agents`. `parse(raw, input)` also takes the input, a change from the brief. |
+
+**Merge note:** T3, T4 and T6 all edit `ap.ts`, `analytics.ts` and `planning.ts`. Suggested merge order: T1 → T2 → T5 → T3 → T6 → T4 → E02-T1.
+
+## Decisions taken
+
+| Date | Decision |
+|---|---|
+| 2026-12-02 | [ADR 003](decisions/003-agent-runtime-and-mozaik.md) accepted (our own `AgentRuntime`; Mozaik optional). |
+| 2026-12-02 | [ADR 004](decisions/004-money-types.md) accepted (integer para plus decimals). |
+| 2026-12-02 | npm workspaces, not pnpm. |
+
+## Next up
+
+Unblocked once the branches above are merged and verified:
+- **E03**, which also needs [ADR 002](decisions/002-pg-boss.md) and [ADR 007](decisions/007-migrations.md) agreed.
+
+Everything else is blocked on [open questions](open-questions.md), pilot samples ([E14-T2](epics/E14-pilot-program.md)) or E03.
+
+## Totals
+
+Sizes as in the [README](README.md): S = 3 days, M = 10 days, L = 20 days, the top of each range. The roadmap is 90 tasks and about 770 developer-days.
+
+| Scope | Implemented (not yet merged) | Merged |
+|---|---|---|
+| Whole roadmap, by task count | ≈ 7% (6¼ of 90) | 0% |
+| Whole roadmap, by effort | ≈ 6% (≈ 46 of 770 days) | 0% |
+| Phase 0 (E01–E06, ≈ 232 days) | ≈ 20% | 0% |
+| E01 | ≈ 90% | 0% |
+| E02 | ≈ 20% | 0% |
