@@ -6,6 +6,7 @@ import { FILES, ref, type Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
 import { round2 } from './analytics.js';
 import { compact } from './parsing.js';
+import { normalizeAccount, validateAccount } from './validation.js';
 
 export interface Check {
   name: string;
@@ -100,7 +101,6 @@ export interface MatchInput {
   policy: Pick<Policy, 'shortExpiryDays' | 'priceToleranceRsd' | 'amountToleranceRsd'>;
 }
 
-const ACCOUNT = /^\d{3}-\d{13}-\d{2}$/;
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 const withVat = (net: number, vatRate: number) => net * (1 + vatRate / 100);
 const money = (n: number) => n.toLocaleString('sr-RS', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -124,7 +124,7 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, FILES.suppliers]);
   add(
     'bank_account',
-    !!supplier && ACCOUNT.test(inv.supplierAccount.value) && inv.supplierAccount.value === supplier.racun,
+    !!supplier && validateAccount(inv.supplierAccount.value) && normalizeAccount(inv.supplierAccount.value) === normalizeAccount(supplier.racun),
     supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
     [invSrc, FILES.suppliers]
   );
