@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
-import { loadDataset } from '../src/data/load.js';
+import { DEFAULT_LOCATION, loadDataset } from '../src/data/load.js';
 import type { Dataset, Purchase, Sale } from '../packages/domain/src/dataset.js';
 import {
   buildLots,
@@ -20,13 +20,14 @@ import {
 import { idealNote, readDoc } from './ideal.js';
 
 const ds = loadDataset();
+const main = DEFAULT_LOCATION.id;
 
 // Delivery-note lots as the runtime builds them from verified receiving-clerk answers.
 const noteLots: NoteLot[] = readdirSync(new URL('../data/text/', import.meta.url))
   .filter((f) => f.startsWith('otpremnica-'))
   .flatMap((f) => {
     const n = idealNote(readDoc(f));
-    return n.lines.map((l) => ({ noteNo: n.noteNumber.value, deliveryDate: n.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: `text/${f}: "${l.quote}"` }));
+    return n.lines.map((l) => ({ locationId: main, noteNo: n.noteNumber.value, deliveryDate: n.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: `text/${f}: "${l.quote}"` }));
   });
 
 test('profit by product: total profit and profit per unit are different rankings', () => {
@@ -63,7 +64,7 @@ test('equivalent periods: weeks compared, unequal months refused', () => {
 });
 
 test('lots: expiry facts from verified delivery notes, never stock = delivered', () => {
-  const { lots, unmatched } = buildLots(ds, noteLots);
+  const { lots, unmatched } = buildLots(ds, noteLots, main);
   const { rows, uncovered } = lotRisk(ds, lots);
   const find = (item: string, noteNo: string) => rows.find((r) => r.item === item && r.noteNo === noteNo)!;
   const oat = find('Biljni napitak ovas 1 l', 'MD-OTP-55271');
@@ -83,10 +84,10 @@ function tiny(opts: { lotQty: number; expiry: string; dailySales: number; days: 
   const start = '2026-12-01';
   const day = (i: number) => new Date(Date.parse(start) + i * 86_400_000).toISOString().slice(0, 10);
   const sales: Sale[] = Array.from({ length: opts.days }, (_, i) => ({
-    line: i + 2, date: day(i), time: '10:00:00', receipt: `R${i}`, refund: false, code: 1, name: 'Sok', qty: opts.dailySales,
+    line: i + 2, locationId: main, date: day(i), time: '10:00:00', businessDay: day(i), receipt: `R${i}`, refund: false, code: 1, name: 'Sok', qty: opts.dailySales,
     unitPrice: opts.price ?? 120, amount: opts.dailySales * (opts.price ?? 120), vatRate: 20,
   })).filter((s) => s.qty > 0);
-  if (!sales.length) sales.push({ line: 2, date: day(opts.days - 1), time: '10:00:00', receipt: 'R0', refund: false, code: 2, name: 'Other', qty: 1, unitPrice: 100, amount: 100, vatRate: 20 });
+  if (!sales.length) sales.push({ line: 2, locationId: main, date: day(opts.days - 1), time: '10:00:00', businessDay: day(opts.days - 1), receipt: 'R0', refund: false, code: 2, name: 'Other', qty: 1, unitPrice: 100, amount: 100, vatRate: 20 });
   const purchases: Purchase[] = [{ line: 2, date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-1', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: opts.lotQty, price: opts.cost ?? 50, vatRate: 20, totalInclVat: opts.lotQty * (opts.cost ?? 50) * 1.2 }];
   const ds: Dataset = {
     sales,
@@ -96,13 +97,13 @@ function tiny(opts: { lotQty: number; expiry: string; dailySales: number; days: 
     materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
     recipes: new Map([[1, [{ material: 'Sok 0,2 l', qty: 1 }]], [2, []]]),
   };
-  return { ds, lots: [{ noteNo: 'OT-1', deliveryDate: start, code: 'S-1', quantity: opts.lotQty, expiryDate: opts.expiry, source: 'test' }] };
+  return { ds, lots: [{ locationId: main, noteNo: 'OT-1', deliveryDate: start, code: 'S-1', quantity: opts.lotQty, expiryDate: opts.expiry, source: 'test' }] };
 }
 
 test('at-risk lot: forecast leftover, promotion bounded by cost, no invented uplift', () => {
   // 100 delivered, 2/day for 14 days → 72 left on 12-14; expiry 12-24 → 10 more days × 2 = 20 sold → 52 left.
   const { ds: t, lots } = tiny({ lotQty: 100, expiry: '2026-12-24', dailySales: 2, days: 14 });
-  const { rows } = lotRisk(t, buildLots(t, lots).lots);
+  const { rows } = lotRisk(t, buildLots(t, lots, main).lots);
   const lot = rows[0]!;
   assert.deepEqual([lot.status, lot.remainingAsOf, lot.projectedSold, lot.projectedLeftover, lot.kind], ['at_risk', 72, 20, 52, 'forecast']);
   const [promo] = promotionCandidates(t, rows);
@@ -114,16 +115,16 @@ test('at-risk lot: forecast leftover, promotion bounded by cost, no invented upl
 
 test('no promotion when the lot will sell out, or there is no margin room', () => {
   const sells = tiny({ lotQty: 20, expiry: '2026-12-24', dailySales: 2, days: 14 });
-  assert.equal(promotionCandidates(sells.ds, lotRisk(sells.ds, buildLots(sells.ds, sells.lots).lots).rows).length, 0);
+  assert.equal(promotionCandidates(sells.ds, lotRisk(sells.ds, buildLots(sells.ds, sells.lots, main).lots).rows).length, 0);
   const noMargin = tiny({ lotQty: 100, expiry: '2026-12-24', dailySales: 2, days: 14, price: 60, cost: 50 }); // 60 incl. VAT = 50 excl.
-  const [promo] = promotionCandidates(noMargin.ds, lotRisk(noMargin.ds, buildLots(noMargin.ds, noMargin.lots).lots).rows);
+  const [promo] = promotionCandidates(noMargin.ds, lotRisk(noMargin.ds, buildLots(noMargin.ds, noMargin.lots, main).lots).rows);
   assert.equal(promo!.maxDiscountPct, null);
   assert.match(promo!.action, /no margin room/);
 });
 
 test('replenishment: no quantity without lead time; quantity formula with parameters', () => {
   const { ds: t, lots } = tiny({ lotQty: 30, expiry: '2027-06-01', dailySales: 2, days: 14 }); // 2 left
-  const { rows, uncovered } = lotRisk(t, buildLots(t, lots).lots);
+  const { rows, uncovered } = lotRisk(t, buildLots(t, lots, main).lots);
   const [missing] = replenishment(t, rows, null, uncovered);
   assert.equal(missing!.flag, 'insufficient_data');
   assert.equal(missing!.orderQuantity, null);
@@ -140,15 +141,15 @@ test('replenishment: no quantity without lead time; quantity formula with parame
 
 test('replenishment: zero demand and overstock', () => {
   const idle = tiny({ lotQty: 30, expiry: '2027-06-01', dailySales: 0, days: 14 });
-  const idleRows = lotRisk(idle.ds, buildLots(idle.ds, idle.lots).lots);
+  const idleRows = lotRisk(idle.ds, buildLots(idle.ds, idle.lots, main).lots);
   assert.deepEqual(replenishment(idle.ds, idleRows.rows, null, idleRows.uncovered), []); // product never sold: nothing to plan
   const big = tiny({ lotQty: 500, expiry: '2027-12-01', dailySales: 2, days: 14 });
-  const bigRows = lotRisk(big.ds, buildLots(big.ds, big.lots).lots);
+  const bigRows = lotRisk(big.ds, buildLots(big.ds, big.lots, main).lots);
   assert.equal(replenishment(big.ds, bigRows.rows, null, bigRows.uncovered)[0]!.flag, 'overstock');
 });
 
 test('recommendations CSV labels facts, forecasts and recommendations with source and limits', () => {
-  const { lots } = buildLots(ds, noteLots);
+  const { lots } = buildLots(ds, noteLots, main);
   const { rows, uncovered } = lotRisk(ds, lots);
   const lines = recommendationLines(rows, promotionCandidates(ds, rows), replenishment(ds, rows, null, uncovered));
   const csvText = buildRecommendationsCsv(lines);
@@ -161,7 +162,7 @@ test('recommendations CSV labels facts, forecasts and recommendations with sourc
 
 test('an unverified delivery note is not used for expiry: its deliveries get unknown expiry', () => {
   const withoutNote04 = noteLots.filter((l) => l.noteNo !== 'OPT-2026-11-0931');
-  const { lots } = buildLots(ds, withoutNote04);
+  const { lots } = buildLots(ds, withoutNote04, main);
   const fanta = lots.filter((l) => l.material === 'Fanta pomorandža 0,25 l staklo');
   assert.equal(fanta.length, 1);
   assert.equal(fanta[0]!.expiryDate, null); // from the purchase register, not invented

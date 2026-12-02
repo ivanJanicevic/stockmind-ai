@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
+  businessDay,
   FILES,
   findSupplier,
   registerLines,
@@ -13,6 +14,7 @@ import {
   type Component,
   type Cost,
   type Dataset,
+  type Location,
   type Master,
   type MatchInput,
   type Material,
@@ -44,11 +46,17 @@ export function readCsv(file: string): { line: number; cells: Record<string, str
 // Serbian number format: "1.428,00" or "2450,00".
 export const parseRsd = (s: string) => Number(s.trim().replace(/\./g, '').replace(',', '.'));
 
-export function loadSales(): Sale[] {
+// The synthetic data is one café; its business day is the calendar day.
+export const DEFAULT_LOCATION: Location = { id: 'main', dayCutoff: '00:00' };
+
+// The POS export prints Belgrade local date and time.
+export function loadSales(location = DEFAULT_LOCATION): Sale[] {
   return readCsv(FILES.sales).map(({ line, cells: c }) => ({
     line,
+    locationId: location.id,
     date: c.datum!,
     time: c.vreme!,
+    businessDay: businessDay(c.datum!, c.vreme!, location.dayCutoff),
     receipt: c.pfr_broj_racuna!,
     refund: /refund/i.test(c.vrsta_racuna!),
     code: Number(c.sifra_artikla),

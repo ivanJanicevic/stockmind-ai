@@ -2,12 +2,11 @@
 // interpret these rows; every figure they may mention comes from here, and
 // every row lists the source lines it was computed from.
 
-import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
+import { chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
+import { addDays, daysBetween } from './dates.js';
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
-const dayMs = 86_400_000;
-const addDays = (date: string, days: number) => new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1;
+const daysInclusive = (from: string, to: string) => daysBetween(from, to) + 1;
 const netOf = (gross: number, vatRate: number) => gross / (1 + vatRate / 100);
 
 const matches = (m: Material, p: Purchase) =>
@@ -50,20 +49,21 @@ export interface StockRow {
 
 // Recipe consumption vs deliveries received so far (the purchase register
 // carries the delivered quantities). Selling more than was delivered means
-// stock is missing from the books.
+// stock is missing from the books. Sales of all given locations are compared
+// with company-wide deliveries (the purchase register carries no location).
 export function stockCheck(ds: Dataset): StockRow[] {
   const used = new Map<string, number>();
   const firstOversell = new Map<string, StockRow['firstOversell']>();
   const deliveredBy = (m: Material, date: string) =>
     ds.purchases.filter((p) => matches(m, p) && p.date <= date).reduce((sum, p) => sum + p.qty * m.factor, 0);
 
-  for (const sale of ds.sales) {
+  for (const sale of chronological(ds.sales)) {
     for (const part of ds.recipes.get(sale.code) ?? []) {
       const total = (used.get(part.material) ?? 0) + sale.qty * part.qty;
       used.set(part.material, total);
       const m = ds.materials.get(part.material);
       if (!m || firstOversell.has(part.material)) continue;
-      const delivered = deliveredBy(m, sale.date);
+      const delivered = deliveredBy(m, sale.businessDay);
       if (total > delivered + 1e-9) {
         firstOversell.set(part.material, { line: sale.line, receipt: sale.receipt, date: sale.date, time: sale.time, used: round2(total), delivered: round2(delivered) });
       }
@@ -94,7 +94,7 @@ export interface TrendRow {
   id: string;
   code: number;
   name: string;
-  weeks: number[]; // full 7-day weeks from the first sales day
+  weeks: number[]; // full 7-day weeks from the first business day with sales
   partialWeek: number;
   changePct: number | null; // last full week vs first
   priceUnchanged: boolean;
@@ -104,14 +104,15 @@ export interface TrendRow {
 
 // Flag: ≥ 20 sold in week 1, last full week down ≥ 50 %, price never changed.
 export function weeklyTrend(ds: Dataset): TrendRow[] {
-  const start = ds.sales[0]!.date;
-  const fullWeeks = Math.floor(daysBetween(start, ds.sales.at(-1)!.date) / 7);
+  const { first: start, last } = salesSpan(ds.sales);
+  const fullWeeks = Math.floor(daysInclusive(start, last) / 7);
+  const sales = chronological(ds.sales);
   return ds.products.map((p) => {
-    const rows = ds.sales.filter((s) => s.code === p.code);
+    const rows = sales.filter((s) => s.code === p.code);
     const weeks = Array<number>(fullWeeks).fill(0);
     let partialWeek = 0;
     for (const s of rows) {
-      const week = Math.floor((daysBetween(start, s.date) - 1) / 7);
+      const week = Math.floor(daysBetween(start, s.businessDay) / 7);
       if (week < fullWeeks) weeks[week] = (weeks[week] ?? 0) + s.qty;
       else partialWeek += s.qty;
     }
@@ -175,7 +176,7 @@ export function priceChanges(ds: Dataset): PriceChangeRow[] {
 }
 
 // The analysis splits the period at the first supplier price rise.
-export const splitDate = (ds: Dataset) => priceChanges(ds)[0]?.date ?? ds.sales.at(-1)!.date;
+export const splitDate = (ds: Dataset) => priceChanges(ds)[0]?.date ?? salesSpan(ds.sales).last;
 
 export interface MarginRow {
   id: string;
@@ -194,7 +195,7 @@ export interface MarginRow {
 // split vs at the end of the period. Flag a drop of at least 1 point.
 export function unitMargins(ds: Dataset, split = splitDate(ds)): MarginRow[] {
   const beforeDate = addDays(split, -1);
-  const endDate = ds.sales.at(-1)!.date;
+  const endDate = salesSpan(ds.sales).last;
   return ds.products.map((p) => {
     const netPrice = netOf(p.price, p.vatRate);
     const before = unitCost(ds, p.code, beforeDate);
@@ -246,8 +247,8 @@ export interface CostChangeRow {
 // costs (excl. VAT). Net sales include refunds; COGS uses the recipe cost in
 // force on each sale date.
 export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[]; costChanges: CostChangeRow[] } {
-  const first = ds.sales[0]!.date;
-  const last = ds.sales.at(-1)!.date;
+  const { first, last } = salesSpan(ds.sales);
+  const sales = chronological(ds.sales);
   const periods = [
     { id: 'PNL-BEFORE', period: 'before price rise', from: first, to: addDays(split, -1) },
     { id: 'PNL-AFTER', period: 'after price rise', from: split, to: last },
@@ -260,10 +261,10 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
   };
 
   const pnl = periods.map(({ id, period, from, to }) => {
-    const rows = ds.sales.filter((s) => s.date >= from && s.date <= to);
+    const rows = sales.filter((s) => s.businessDay >= from && s.businessDay <= to);
     const netSales = rows.reduce((sum, s) => sum + netOf(s.amount, s.vatRate), 0);
-    const cogs = rows.reduce((sum, s) => sum + s.qty * costOf(s.code, s.date), 0);
-    const days = daysBetween(from, to);
+    const cogs = rows.reduce((sum, s) => sum + s.qty * costOf(s.code, s.businessDay), 0);
+    const days = daysInclusive(from, to);
     const costMonth = from.slice(0, 7);
     const monthCosts = ds.costs.filter((c) => c.month === costMonth);
     const fixedCosts = monthCosts.reduce((sum, c) => sum + c.net, 0);

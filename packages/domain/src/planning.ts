@@ -3,12 +3,10 @@
 // row carries its sources, and anything the data can't support is reported as
 // missing instead of being estimated.
 
-import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
+import { atLocation, chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
 import { round2, unitCost } from './analytics.js';
+import { addDays, daysBetween } from './dates.js';
 
-const dayMs = 86_400_000;
-const addDays = (date: string, days: number) => new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / dayMs);
 const netOf = (gross: number, vatRate: number) => gross / (1 + vatRate / 100);
 // Row ids must be plain tokens: bottled items' material key is their name.
 export const materialId = (m: Material) => (m.supplierCodes[0] ?? m.key).replace(/[^A-Za-z0-9_-]+/g, '_');
@@ -42,21 +40,20 @@ export interface SalesPeriodRow {
 }
 
 // Units and revenue per product for every day, 7-day week and calendar month
-// in the data (for out/sales-by-product.csv).
+// in the data (for out/sales-by-product.csv), by business day.
 export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
-  const first = ds.sales[0]!.date;
-  const last = ds.sales.at(-1)!.date;
+  const { first, last } = salesSpan(ds.sales);
   const weekOf = (date: string) => Math.floor(daysBetween(first, date) / 7);
   const weekKey = (w: number) => `W${w + 1} ${addDays(first, w * 7)}..${[addDays(first, w * 7 + 6), last].sort()[0]}`;
   const weekDays = (w: number) => Math.min(7, daysBetween(addDays(first, w * 7), last) + 1);
-  const monthDays = (m: string) => new Set(ds.sales.filter((s) => s.date.startsWith(m)).map((s) => s.date)).size;
+  const monthDays = (m: string) => new Set(ds.sales.filter((s) => s.businessDay.startsWith(m)).map((s) => s.businessDay)).size;
 
   const groups = new Map<string, SalesPeriodRow & { lines: number[] }>();
-  for (const s of ds.sales) {
+  for (const s of chronological(ds.sales)) {
     for (const [period, key, days] of [
-      ['day', s.date, 1],
-      ['week', weekKey(weekOf(s.date)), weekDays(weekOf(s.date))],
-      ['month', s.date.slice(0, 7), monthDays(s.date.slice(0, 7))],
+      ['day', s.businessDay, 1],
+      ['week', weekKey(weekOf(s.businessDay)), weekDays(weekOf(s.businessDay))],
+      ['month', s.businessDay.slice(0, 7), monthDays(s.businessDay.slice(0, 7))],
     ] as const) {
       const id = `${period}|${key}|${s.code}`;
       let g = groups.get(id);
@@ -96,7 +93,8 @@ export interface ProfitRow {
 
 // Profit per unit and total profit per product, ranked by total gross profit.
 export function productProfit(ds: Dataset): ProfitRow[] {
-  const end = ds.sales.at(-1)!.date;
+  const end = salesSpan(ds.sales).last;
+  const sorted = chronological(ds.sales);
   const cache = new Map<string, ReturnType<typeof unitCost>>();
   const cost = (code: number, date: string) => {
     const key = `${code}|${date}`;
@@ -105,12 +103,12 @@ export function productProfit(ds: Dataset): ProfitRow[] {
   };
   const rows = ds.products
     .map((p) => {
-      const sales = ds.sales.filter((s) => s.code === p.code);
+      const sales = sorted.filter((s) => s.code === p.code);
       const units = sales.reduce((s, x) => s + x.qty, 0);
       const netRevenue = sales.reduce((s, x) => s + netOf(x.amount, x.vatRate), 0);
-      const costOfGoods = sales.reduce((s, x) => s + x.qty * cost(x.code, x.date).cost, 0);
+      const costOfGoods = sales.reduce((s, x) => s + x.qty * cost(x.code, x.businessDay).cost, 0);
       const now = cost(p.code, end);
-      const missing = [...new Set(sales.flatMap((x) => cost(x.code, x.date).missing))];
+      const missing = [...new Set(sales.flatMap((x) => cost(x.code, x.businessDay).missing))];
       const grossProfit = netRevenue - costOfGoods;
       return {
         id: `PROFIT-${p.code}`,
@@ -200,6 +198,7 @@ export function periodComparison(ds: Dataset): { rows: ComparisonRow[]; monthly:
 // row with no delivery note (expiry then unknown).
 export interface Lot {
   material: string;
+  locationId: string; // where it was received
   noteNo: string;
   deliveryDate: string;
   expiryDate: string | null;
@@ -208,6 +207,7 @@ export interface Lot {
 }
 
 export interface NoteLot {
+  locationId: string; // where the delivery note was received
   noteNo: string;
   deliveryDate: string;
   code: string;
@@ -217,8 +217,9 @@ export interface NoteLot {
 }
 
 // Lots per material from verified delivery-note lines, plus register deliveries
-// whose delivery note isn't available (expiry unknown).
-export function buildLots(ds: Dataset, noteLots: NoteLot[]): { lots: Lot[]; unmatched: NoteLot[] } {
+// whose delivery note isn't available (expiry unknown). The purchase register
+// carries no location: its deliveries go to `registerLocationId`.
+export function buildLots(ds: Dataset, noteLots: NoteLot[], registerLocationId: string): { lots: Lot[]; unmatched: NoteLot[] } {
   const lots: Lot[] = [];
   const unmatched: NoteLot[] = [];
   const notes = new Set(noteLots.map((l) => l.noteNo));
@@ -228,24 +229,25 @@ export function buildLots(ds: Dataset, noteLots: NoteLot[]): { lots: Lot[]; unma
       unmatched.push(nl); // bought but not used by any recipe (e.g. butter)
       continue;
     }
-    lots.push({ material: m.key, noteNo: nl.noteNo, deliveryDate: nl.deliveryDate, expiryDate: nl.expiryDate || null, quantity: nl.quantity * m.factor, source: nl.source });
+    lots.push({ material: m.key, locationId: nl.locationId, noteNo: nl.noteNo, deliveryDate: nl.deliveryDate, expiryDate: nl.expiryDate || null, quantity: nl.quantity * m.factor, source: nl.source });
   }
   for (const p of ds.purchases) {
     if (notes.has(p.noteNo)) continue;
     const m = [...ds.materials.values()].find((x) => matches(x, p));
     if (!m) continue;
-    lots.push({ material: m.key, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty * m.factor, source: ref(FILES.purchases, p.line) });
+    lots.push({ material: m.key, locationId: registerLocationId, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty * m.factor, source: ref(FILES.purchases, p.line) });
   }
   return { lots, unmatched };
 }
 
-// Recipe consumption per material and day (refunds net out within the day).
+// Recipe consumption per material and business day (refunds net out within
+// the day), summed over every location in `ds`.
 export function dailyDemand(ds: Dataset): Map<string, Map<string, number>> {
   const out = new Map<string, Map<string, number>>();
-  for (const s of ds.sales) {
+  for (const s of chronological(ds.sales)) {
     for (const part of ds.recipes.get(s.code) ?? []) {
       const byDay = out.get(part.material) ?? new Map<string, number>();
-      byDay.set(s.date, (byDay.get(s.date) ?? 0) + s.qty * part.qty);
+      byDay.set(s.businessDay, (byDay.get(s.businessDay) ?? 0) + s.qty * part.qty);
       out.set(part.material, byDay);
     }
   }
@@ -270,6 +272,7 @@ export type LotStatus = 'used_up' | 'expired_on_arrival' | 'expired_unsold' | 'a
 
 export interface LotRow {
   id: string; // LOT-<note>-<material>
+  locationId: string;
   item: string;
   unit: string;
   noteNo: string;
@@ -291,18 +294,40 @@ export interface LotRow {
 // Allocates demand to lots earliest-expiry-first (only lots already delivered
 // and not expired), first over the actual sales up to `asOf`, then forward at
 // the trailing average demand to forecast what will be left at each expiry.
-export function lotRisk(ds: Dataset, lots: Lot[], asOf = ds.sales.at(-1)!.date): { rows: LotRow[]; uncovered: Map<string, number> } {
-  const demand = dailyDemand(ds);
-  const first = ds.sales[0]!.date;
+// A lot only serves sales at its own location; `uncovered` (sold without a
+// recorded delivery) is summed per material over all locations.
+export function lotRisk(ds: Dataset, lots: Lot[], asOf = salesSpan(ds.sales).last): { rows: LotRow[]; uncovered: Map<string, number> } {
+  const demandAt = new Map<string, ReturnType<typeof dailyDemand>>();
+  const demandOf = (locationId: string) => {
+    if (!demandAt.has(locationId)) demandAt.set(locationId, dailyDemand(atLocation(ds, locationId)));
+    return demandAt.get(locationId)!;
+  };
+  const first = salesSpan(ds.sales).first;
   const uncovered = new Map<string, number>();
   const rows: LotRow[] = [];
   const priceOf = (m: Material, date: string) =>
     ds.purchases.filter((p) => matches(m, p) && p.date <= date).sort((a, b) => a.date.localeCompare(b.date) || a.line - b.line).at(-1);
 
-  for (const material of new Set(lots.map((l) => l.material))) {
+  const groups = new Map<string, Lot[]>();
+  for (const l of lots) {
+    const key = `${l.locationId}|${l.material}`;
+    groups.set(key, [...(groups.get(key) ?? []), l]);
+  }
+  for (const group of groups.values()) {
+    const { material, locationId } = group[0]!;
     const m = ds.materials.get(material)!;
-    const own = lots.filter((l) => l.material === material).map((l) => ({ ...l, left: l.quantity, usedByAsOf: 0, projectedSold: 0 }));
-    const order = () => own.slice().sort((a, b) => (a.expiryDate ?? '9999').localeCompare(b.expiryDate ?? '9999') || a.deliveryDate.localeCompare(b.deliveryDate));
+    const demand = demandOf(locationId);
+    const own = group.map((l) => ({ ...l, left: l.quantity, usedByAsOf: 0, projectedSold: 0 }));
+    const order = () =>
+      own
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.expiryDate ?? '9999').localeCompare(b.expiryDate ?? '9999') ||
+            a.deliveryDate.localeCompare(b.deliveryDate) ||
+            a.noteNo.localeCompare(b.noteNo) ||
+            a.source.localeCompare(b.source)
+        );
     const take = (date: string, qty: number, actual: boolean) => {
       let need = qty;
       for (const l of order()) {
@@ -340,6 +365,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = ds.sales.at(-1)!.date):
       const leftover = status === 'expired_on_arrival' || status === 'expired_unsold' ? rem : forecast ? l.left : null;
       rows.push({
         id: `LOT-${l.noteNo.replace(/[^A-Za-z0-9_-]+/g, '_')}-${materialId(m)}`,
+        locationId,
         item: m.noteName,
         unit: m.unit,
         noteNo: l.noteNo,
@@ -387,7 +413,7 @@ export interface PromotionRow {
 // estimated: the row gives the stock at risk, the sales rate needed to clear
 // it, and how far the price can drop before a unit sells below cost.
 export function promotionCandidates(ds: Dataset, lotRows: LotRow[]): PromotionRow[] {
-  const end = ds.sales.at(-1)!.date;
+  const end = salesSpan(ds.sales).last;
   return lotRows
     .filter((l) => l.status === 'at_risk' && (l.projectedLeftover ?? 0) >= 1 && l.daysToExpiry !== null && l.daysToExpiry > 0)
     .map((l) => {
@@ -461,8 +487,9 @@ export interface ReplenishmentRow {
 //   reorder point = average daily demand × (lead time + safety stock days)
 //   order quantity = demand × (lead time + review period + safety days) − book stock, rounded up to whole purchase units
 // Only computed when lead time and safety stock are given; otherwise the row
-// says what is missing.
-export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningParams | null, uncovered: Map<string, number>, asOf = ds.sales.at(-1)!.date): ReplenishmentRow[] {
+// says what is missing. Demand and book stock are summed over the locations in
+// `ds` and `lotRows`; pass atLocation(ds, id) and that location's lots for one.
+export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningParams | null, uncovered: Map<string, number>, asOf = salesSpan(ds.sales).last): ReplenishmentRow[] {
   const demand = dailyDemand(ds);
   return [...ds.materials.values()]
         .filter((m) => demand.has(m.key))
@@ -471,7 +498,7 @@ export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningPa
           const live = lots.filter((l) => l.status !== 'expired_on_arrival' && l.status !== 'expired_unsold');
           const bookStock = live.reduce((s, l) => s + l.remainingAsOf, 0);
           const stats = demandStats(demand.get(m.key), asOf);
-          const latest = ds.purchases.filter((p) => matches(m, p)).at(-1);
+          const latest = ds.purchases.filter((p) => matches(m, p)).sort((a, b) => a.date.localeCompare(b.date) || a.line - b.line).at(-1);
           const supplier = latest?.supplier ?? '?';
           const lead = params?.leadTimeDays[supplier] ?? null;
           const missing = ['physical stock count (book stock is deliveries − recipe use)'];
