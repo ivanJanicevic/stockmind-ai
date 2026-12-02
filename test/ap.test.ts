@@ -63,7 +63,7 @@ test('payment decisions and human approval', () => {
 
 test('a wrong bank account or unknown supplier holds the invoice', () => {
   const c = runDesk().get('F-MD-2026-55302')!;
-  c.invoice = { ...c.invoice!, supplierAccount: { value: '000-0000000000099-00', quote: 'Tekući račun: 000-0000000000003-00' } };
+  c.invoice = { ...c.invoice!, supplierAccount: { value: '000-0000000000099-92', quote: 'Tekući račun: 000-0000000000003-89' } };
   assert.ok(failed({ ...c, checks: match(c) }).some(([name]) => name === 'bank_account'));
 });
 

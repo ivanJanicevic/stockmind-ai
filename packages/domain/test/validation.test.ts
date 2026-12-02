@@ -33,6 +33,6 @@ test('validateAccount accepts accounts with correct control digits', () => {
 test('validateAccount rejects wrong control digits and malformed input', () => {
   assert.equal(validateAccount('160-5100000000001-23'), false); // control should be 84
   assert.equal(validateAccount('160-5100000000002-84'), false); // one digit changed
-  assert.equal(validateAccount('000-0000000000001-00'), false); // prototype placeholder (control 95)
+  assert.equal(validateAccount('000-0000000000001-00'), false); // old prototype placeholder (control 95)
   assert.equal(validateAccount('not an account'), false);
 });

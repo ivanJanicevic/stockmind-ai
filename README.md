@@ -217,7 +217,7 @@ npm run typecheck
 ## Limitations
 
 - **PDF text.** For the sample documents it is pre-extracted to `data/text/*.txt` with macOS PDFKit (`scripts/extract-pdf-text.sh`). Uploaded corrected invoices are read by `src/pdf.ts`, which handles text PDFs like these (Flate/ASCII85 streams, ToUnicode or WinAnsi fonts); a test checks it gives the same lines as PDFKit for all 14 sample PDFs. Scans and encrypted PDFs are rejected.
-- **Bank accounts.** The supplier accounts are synthetic placeholders that don't pass the Serbian mod-97 control, so only their format and the supplier-master match are checked.
+- **Bank accounts.** The supplier accounts are synthetic, with valid Serbian mod-97 control digits (`scripts/fix-account-check-digits.ts`). The check validates the control digits and matches the account to the supplier master.
 - **Stock** is deliveries (purchase register) minus recipe consumption. There is no physical stock count.
 - **Period result** is a run-rate: gross margin per day × 30 − that month's fixed costs (excl. VAT). Cost of goods uses recipe cost at the purchase price in force on each sale date. The period is split at the first supplier price rise (2026-12-10). The trend uses 4 full weeks.
 - **Model reading errors.** Flash Lite can misread a line. Verification fails closed: a misread holds the invoice and never pays it, and the report shows why.
