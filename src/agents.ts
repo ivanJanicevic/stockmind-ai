@@ -2,6 +2,8 @@
 // builders for the café finance desk. Every agent gets an explicit INPUT /
 // TASK / OUTPUT / RULES contract; its answer is parsed and verified in code.
 
+import { moneyJson } from '../packages/domain/src/index.js';
+
 export interface OutputFormat {
   name: string;
   schema: Record<string, unknown>;
@@ -226,12 +228,12 @@ export const REVIEW_OUTPUT: OutputFormat = { name: 'review', schema: REVIEW_SCHE
 export const CLAIM_OUTPUT: OutputFormat = { name: 'claim', schema: CLAIM_SCHEMA };
 
 export const documentMessage = (file: string, text: string) => `<document file="${file}">\n${text}\n</document>`;
-export const rowsMessage = (rows: unknown[]) => `<rows>\n${JSON.stringify(rows, null, 1)}\n</rows>`;
-export const reviewMessage = (items: unknown[]) => `<items>\n${JSON.stringify(items, null, 1)}\n</items>`;
+export const rowsMessage = (rows: unknown[]) => `<rows>\n${moneyJson(rows, 1)}\n</rows>`;
+export const reviewMessage = (items: unknown[]) => `<items>\n${moneyJson(items, 1)}\n</items>`;
 export const claimMessage = (invoiceText: string, noteText: string, failedChecks: unknown, supplier: unknown) =>
   [
     `<invoice>\n${invoiceText}\n</invoice>`,
     `<delivery_note>\n${noteText}\n</delivery_note>`,
-    `<failed_checks>\n${JSON.stringify(failedChecks, null, 1)}\n</failed_checks>`,
+    `<failed_checks>\n${moneyJson(failedChecks, 1)}\n</failed_checks>`,
     `<supplier>\n${JSON.stringify(supplier, null, 1)}\n</supplier>`,
   ].join('\n\n');

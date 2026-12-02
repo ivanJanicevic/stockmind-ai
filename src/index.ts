@@ -21,7 +21,6 @@ import {
   MATCH_DEFAULTS,
   periodResult,
   priceChanges,
-  round2,
   stockCheck,
   unitMargins,
   weeklyTrend,
@@ -64,6 +63,12 @@ import {
   type PlanningSection,
   type TimelineEntry,
   pdfText,
+  minor,
+  moneyJson,
+  sumMinor,
+  toMinor,
+  ZERO,
+  type Minor,
 } from '../packages/domain/src/index.js';
 import { WhenAnyAnswer, WhenInferenceCompleted, answerText } from './events.js';
 import { pageHtml, startDashboard } from './dashboard.js';
@@ -115,7 +120,7 @@ const config: Config = (() => {
 // invoice above the agent's limit. It cannot release a held invoice.
 // The dashboard can add approvals while it's open (same rule, see approveInvoice).
 const approved = new Set(parseApprovals(process.argv.slice(2)));
-const policy: Policy = { approvalLimitRsd: config.approvalLimitRsd, ...MATCH_DEFAULTS };
+const policy: Policy = { approvalLimitRsd: toMinor(config.approvalLimitRsd), ...MATCH_DEFAULTS };
 const approvalNotes = new Map<string, string>([...approved].map((id) => [id, 'command line (--approve)']));
 // `npm run demo` (--dashboard): live page on DASHBOARD_PORT (default 3000).
 const dashboardWanted = process.argv.includes('--dashboard');
@@ -162,14 +167,14 @@ const planningParams = loadPlanningParams();
 const chartData = (() => {
   const periods = salesByPeriod(ds);
   const sumBy = (period: 'day' | 'week', key: (r: (typeof periods)[number]) => string) => {
-    const m = new Map<string, { key: string; days: number; net: number }>();
+    const m = new Map<string, { key: string; days: number; net: Minor }>();
     for (const r of periods.filter((x) => x.period === period)) {
       const k = key(r);
-      const e = m.get(k) ?? { key: k, days: r.days, net: 0 };
-      e.net += r.netRevenue;
+      const e = m.get(k) ?? { key: k, days: r.days, net: ZERO };
+      e.net = minor(e.net + r.netRevenue);
       m.set(k, e);
     }
-    return [...m.values()].map((e) => ({ ...e, net: round2(e.net) }));
+    return [...m.values()];
   };
   const lastMonth = ds.costs.map((c) => c.month).sort().at(-1)!;
   return {
@@ -521,7 +526,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
     invoicePdf: c.invoicePdf,
     decision,
     problems: [...c.errors, ...blockingFailures(c).map((x) => x.detail)],
-    atStakeRsd: round2(blockingFailures(c).reduce((sum, x) => sum + x.impactRsd, 0)),
+    atStakeRsd: sumMinor(blockingFailures(c).map((x) => x.impactRsd)),
     ...(c.claim ? { claim: c.claim } : {}),
   } satisfies Revision);
   c.corrects = original;
@@ -702,7 +707,7 @@ join(monitor);
 // Finish: decisions, payment draft, report
 
 let finished = false;
-let final: { decisions: Map<string, Decision>; paymentTotal: number } | undefined;
+let final: { decisions: Map<string, Decision>; paymentTotal: Minor } | undefined;
 
 // Citations for the dashboard: the text of every "file:line" source in the
 // snapshot, and the article master (artikli.json), so hovering a figure shows
@@ -815,7 +820,7 @@ function snapshot(): unknown {
         claimError: c.claimError ?? null,
       };
     }),
-    atStake: round2(state.cases.flatMap((c) => blockingFailures(c)).reduce((s, x) => s + x.impactRsd, 0)),
+    atStake: sumMinor(state.cases.flatMap((c) => blockingFailures(c)).map((x) => x.impactRsd)),
     paymentTotal: final?.paymentTotal ?? null,
     analyses: state.analyses.map((a) => ({
       key: a.key,
@@ -861,7 +866,7 @@ function recordFrame(force = false): void {
   const t = elapsed();
   if (!force && t - lastFrameAt < 300) return;
   const s = snapshot();
-  const json = JSON.stringify(s);
+  const json = moneyJson(s);
   if (json === lastFrameJson) return;
   // A copy: the snapshot shares objects (timeline entries, arrays) that change later in the run.
   frames.push({ t, s: JSON.parse(json) as unknown });
@@ -940,7 +945,7 @@ function writeOutputs() {
         source: `${c.invoicePdf}: "${inv.totalAmount.quote}"`,
       };
     });
-  const paymentTotal = round2(orders.reduce((s, o) => s + o.amount, 0));
+  const paymentTotal = sumMinor(orders.map((o) => o.amount));
   final = { decisions, paymentTotal };
 
   mkdirSync(OUT_DIR, { recursive: true });
@@ -959,7 +964,7 @@ function writeOutputs() {
       company: CAFE_NAME,
       cases: state.cases,
       decisions,
-      limitRsd: config.approvalLimitRsd,
+      limitRsd: policy.approvalLimitRsd,
       approvalsGiven: [...approved].map((id) => `${id} (${approvalNotes.get(id) ?? 'approved'})`),
       missing: missingDocuments(ds.purchases, state.cases.flatMap((c) => [c.invoice?.invoiceNumber.value ?? '', c.corrects?.invoiceNo ?? ''].filter(Boolean))),
       analyses: state.analyses,
@@ -1171,7 +1176,7 @@ function startNetwork(): void {
 
 console.log(`StockMind AI — café finance desk for Kafe „Plava Šolja“ (models: ${config.models.join(' → ')})`);
 console.log(
-  `${state.cases.length} invoice/delivery-note pairs, ${ds.sales.length} POS rows · ${agents.size} agents · approval limit ${rsd(config.approvalLimitRsd)} · max ${config.requestsPerMinute} model calls/min`
+  `${state.cases.length} invoice/delivery-note pairs, ${ds.sales.length} POS rows · ${agents.size} agents · approval limit ${rsd(policy.approvalLimitRsd)} · max ${config.requestsPerMinute} model calls/min`
 );
 if (approved.size) console.log(`Human approval given for: ${[...approved].join(', ')}`);
 console.log('');

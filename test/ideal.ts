@@ -5,8 +5,8 @@
 import { readFileSync } from 'node:fs';
 
 import type { InvoiceDoc, NoteDoc } from '../packages/domain/src/documents.js';
+import { parseRsd, parseSrDecimal } from '../packages/domain/src/money.js';
 
-const num = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'));
 const iso = (d: string) => d.split('.').reverse().join('-');
 const after = (text: string, label: string) => {
   const lines = text.split('\n');
@@ -31,11 +31,11 @@ export function idealInvoice(text: string): InvoiceDoc {
     .map((m) => ({
       code: m[2]!,
       name: m[3]!,
-      quantity: num(m[4]!),
+      quantity: parseSrDecimal(m[4]!),
       unit: m[5]!,
-      unitPrice: num(m[6]!),
+      unitPrice: parseSrDecimal(m[6]!),
       vatRate: Number(m[7]),
-      lineTotal: num(m[8]!),
+      lineTotal: parseRsd(m[8]!),
       quote: m[0],
     }));
   return {
@@ -46,7 +46,7 @@ export function idealInvoice(text: string): InvoiceDoc {
     issueDate: s(iso(issue), issue),
     dueDate: s(iso(due), due),
     deliveryNote: s(note, note),
-    totalAmount: s(num(total), `Za uplatu RSD: ${total}`),
+    totalAmount: s(parseRsd(total), `Za uplatu RSD: ${total}`),
     lines,
   };
 }
@@ -64,7 +64,7 @@ export function idealNote(text: string): NoteDoc {
       code: m[2]!,
       name: m[3]!,
       unit: m[4]!,
-      quantity: num(m[5]!),
+      quantity: parseSrDecimal(m[5]!),
       expiryDate: m[6] ? iso(m[6]) : '',
       quote: m[0],
     }));

@@ -4,12 +4,12 @@
 // missing instead of being estimated.
 
 import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
-import { round2, unitCost } from './analytics.js';
+import { unitCost } from './analytics.js';
+import { Decimal, minor, netOf, round2, toMinor, toRsdNumber, ZERO, type Minor } from './money.js';
 
 const dayMs = 86_400_000;
 const addDays = (date: string, days: number) => new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / dayMs);
-const netOf = (gross: number, vatRate: number) => gross / (1 + vatRate / 100);
 // Row ids must be plain tokens: bottled items' material key is their name.
 export const materialId = (m: Material) => (m.supplierCodes[0] ?? m.key).replace(/[^A-Za-z0-9_-]+/g, '_');
 const matches = (m: Material, p: Purchase) => (m.supplierCodes.length ? m.supplierCodes.includes(p.supplierCode) : p.name === m.noteName);
@@ -36,8 +36,8 @@ export interface SalesPeriodRow {
   code: number;
   name: string;
   units: number;
-  grossRevenue: number; // incl. VAT
-  netRevenue: number; // excl. VAT
+  grossRevenue: Minor; // incl. VAT
+  netRevenue: Minor; // excl. VAT
   source: string;
 }
 
@@ -51,7 +51,8 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
   const weekDays = (w: number) => Math.min(7, daysBetween(addDays(first, w * 7), last) + 1);
   const monthDays = (m: string) => new Set(ds.sales.filter((s) => s.date.startsWith(m)).map((s) => s.date)).size;
 
-  const groups = new Map<string, SalesPeriodRow & { lines: number[] }>();
+  type Group = Omit<SalesPeriodRow, 'grossRevenue' | 'netRevenue' | 'source'> & { gross: bigint; net: Decimal; lines: number[] };
+  const groups = new Map<string, Group>();
   for (const s of ds.sales) {
     for (const [period, key, days] of [
       ['day', s.date, 1],
@@ -61,19 +62,19 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
       const id = `${period}|${key}|${s.code}`;
       let g = groups.get(id);
       if (!g) {
-        g = { period, key, days, code: s.code, name: s.name, units: 0, grossRevenue: 0, netRevenue: 0, source: '', lines: [] };
+        g = { period, key, days, code: s.code, name: s.name, units: 0, gross: 0n, net: new Decimal(0), lines: [] };
         groups.set(id, g);
       }
-      g.units += s.qty;
-      g.grossRevenue += s.amount;
-      g.netRevenue += netOf(s.amount, s.vatRate);
+      g.units += s.qty.toNumber();
+      g.gross += s.amount;
+      g.net = g.net.plus(netOf(s.amount, s.vatRate));
       g.lines.push(s.line);
     }
   }
-  return [...groups.values()].map(({ lines, ...g }) => ({
+  return [...groups.values()].map(({ lines, gross, net, ...g }) => ({
     ...g,
-    grossRevenue: round2(g.grossRevenue),
-    netRevenue: round2(g.netRevenue),
+    grossRevenue: minor(gross),
+    netRevenue: toMinor(net),
     source: `${FILES.sales}:${Math.min(...lines)}..${Math.max(...lines)} (${lines.length} rows)`,
   }));
 }
@@ -84,12 +85,12 @@ export interface ProfitRow {
   code: number;
   name: string;
   units: number;
-  netRevenue: number; // excl. VAT, refunds included
-  costOfGoods: number; // recipe cost at the purchase price in force on each sale date
-  grossProfit: number; // total, over the whole period
+  netRevenue: Minor; // excl. VAT, refunds included
+  costOfGoods: Minor; // recipe cost at the purchase price in force on each sale date
+  grossProfit: Minor; // total, over the whole period
   marginPct: number;
-  avgProfitPerUnit: number; // realised: total gross profit ÷ units
-  currentProfitPerUnit: number; // today: current price excl. VAT − current recipe cost
+  avgProfitPerUnit: Minor; // realised: total gross profit ÷ units
+  currentProfitPerUnit: Minor; // today: current price excl. VAT − current recipe cost
   costMissing: string[]; // ingredients without a purchase price (then cost is incomplete)
   sources: string[];
 }
@@ -106,24 +107,24 @@ export function productProfit(ds: Dataset): ProfitRow[] {
   const rows = ds.products
     .map((p) => {
       const sales = ds.sales.filter((s) => s.code === p.code);
-      const units = sales.reduce((s, x) => s + x.qty, 0);
-      const netRevenue = sales.reduce((s, x) => s + netOf(x.amount, x.vatRate), 0);
-      const costOfGoods = sales.reduce((s, x) => s + x.qty * cost(x.code, x.date).cost, 0);
+      const units = sales.reduce((s, x) => s + x.qty.toNumber(), 0);
+      const netRevenue = sales.reduce((s, x) => s.plus(netOf(x.amount, x.vatRate)), new Decimal(0));
+      const costOfGoods = sales.reduce((s, x) => s.plus(x.qty.times(cost(x.code, x.date).cost)), new Decimal(0));
       const now = cost(p.code, end);
       const missing = [...new Set(sales.flatMap((x) => cost(x.code, x.date).missing))];
-      const grossProfit = netRevenue - costOfGoods;
+      const grossProfit = netRevenue.minus(costOfGoods);
       return {
         id: `PROFIT-${p.code}`,
         rank: 0,
         code: p.code,
         name: p.name,
         units,
-        netRevenue: round2(netRevenue),
-        costOfGoods: round2(costOfGoods),
-        grossProfit: round2(grossProfit),
-        marginPct: netRevenue ? round2((grossProfit / netRevenue) * 100) : 0,
-        avgProfitPerUnit: units ? round2(grossProfit / units) : 0,
-        currentProfitPerUnit: round2(netOf(p.price, p.vatRate) - now.cost),
+        netRevenue: toMinor(netRevenue),
+        costOfGoods: toMinor(costOfGoods),
+        grossProfit: toMinor(grossProfit),
+        marginPct: netRevenue.isZero() ? 0 : round2(grossProfit.dividedBy(netRevenue).times(100)),
+        avgProfitPerUnit: units ? toMinor(grossProfit.dividedBy(units)) : ZERO,
+        currentProfitPerUnit: toMinor(netOf(p.price, p.vatRate).minus(now.cost)),
         costMissing: missing,
         sources: [
           ...(sales.length ? [`${FILES.sales}:${sales[0]!.line}..${sales.at(-1)!.line} (${sales.length} rows)`] : []),
@@ -132,7 +133,7 @@ export function productProfit(ds: Dataset): ProfitRow[] {
       };
     })
     .filter((r) => r.units !== 0)
-    .sort((a, b) => b.grossProfit - a.grossProfit);
+    .sort((a, b) => (b.grossProfit > a.grossProfit ? 1 : b.grossProfit < a.grossProfit ? -1 : 0));
   rows.forEach((r, i) => (r.rank = i + 1));
   return rows;
 }
@@ -211,7 +212,7 @@ export interface NoteLot {
   noteNo: string;
   deliveryDate: string;
   code: string;
-  quantity: number;
+  quantity: Decimal; // as printed on the delivery note
   expiryDate: string; // '' if not printed
   source: string;
 }
@@ -228,13 +229,13 @@ export function buildLots(ds: Dataset, noteLots: NoteLot[]): { lots: Lot[]; unma
       unmatched.push(nl); // bought but not used by any recipe (e.g. butter)
       continue;
     }
-    lots.push({ material: m.key, noteNo: nl.noteNo, deliveryDate: nl.deliveryDate, expiryDate: nl.expiryDate || null, quantity: nl.quantity * m.factor, source: nl.source });
+    lots.push({ material: m.key, noteNo: nl.noteNo, deliveryDate: nl.deliveryDate, expiryDate: nl.expiryDate || null, quantity: nl.quantity.toNumber() * m.factor, source: nl.source });
   }
   for (const p of ds.purchases) {
     if (notes.has(p.noteNo)) continue;
     const m = [...ds.materials.values()].find((x) => matches(x, p));
     if (!m) continue;
-    lots.push({ material: m.key, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty * m.factor, source: ref(FILES.purchases, p.line) });
+    lots.push({ material: m.key, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty.toNumber() * m.factor, source: ref(FILES.purchases, p.line) });
   }
   return { lots, unmatched };
 }
@@ -245,7 +246,7 @@ export function dailyDemand(ds: Dataset): Map<string, Map<string, number>> {
   for (const s of ds.sales) {
     for (const part of ds.recipes.get(s.code) ?? []) {
       const byDay = out.get(part.material) ?? new Map<string, number>();
-      byDay.set(s.date, (byDay.get(s.date) ?? 0) + s.qty * part.qty);
+      byDay.set(s.date, (byDay.get(s.date) ?? 0) + s.qty.toNumber() * part.qty);
       out.set(part.material, byDay);
     }
   }
@@ -283,7 +284,7 @@ export interface LotRow {
   avgDailyDemand: number; // forecast basis
   projectedSold: number | null; // forecast
   projectedLeftover: number | null; // forecast: book stock left when the lot expires
-  costAtRisk: number | null; // projected or actual leftover × purchase cost (excl. VAT)
+  costAtRisk: Minor | null; // projected or actual leftover × purchase cost (excl. VAT)
   kind: Kind;
   sources: string[];
 }
@@ -327,7 +328,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = ds.sales.at(-1)!.date):
 
     for (const l of own) {
       const rem = remaining.get(l)!;
-      const unitCostNow = (priceOf(m, l.deliveryDate)?.price ?? 0) / m.factor;
+      const unitCostNow = (priceOf(m, l.deliveryDate)?.price ?? new Decimal(0)).dividedBy(m.factor);
       const days = l.expiryDate ? daysBetween(asOf, l.expiryDate) : null;
       let status: LotStatus;
       if (l.expiryDate && l.expiryDate < l.deliveryDate) status = 'expired_on_arrival';
@@ -353,7 +354,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = ds.sales.at(-1)!.date):
         avgDailyDemand: round2(stats.avgDaily),
         projectedSold: forecast ? round2(l.projectedSold) : null,
         projectedLeftover: leftover === null ? null : round2(leftover),
-        costAtRisk: leftover ? round2(leftover * unitCostNow) : null,
+        costAtRisk: leftover ? toMinor(unitCostNow.times(leftover)) : null,
         kind: forecast ? 'forecast' : 'fact',
         sources: [l.source, `${FILES.sales} (recipe use, ${FILES.recipes})`],
       });
@@ -370,13 +371,13 @@ export interface PromotionRow {
   action: string;
   unitsAtRisk: number;
   unit: string;
-  costAtRisk: number; // write-off at cost if nothing changes (forecast)
+  costAtRisk: Minor; // write-off at cost if nothing changes (forecast)
   requiredDailySales: number; // to clear the lot before expiry
   currentDailySales: number;
   requiredUpliftPct: number | null;
   maxDiscountPct: number | null; // price can drop this much before a unit sells below cost (single-item products)
-  netPricePerUnit: number | null;
-  costPerUnit: number | null;
+  netPricePerUnit: Minor | null;
+  costPerUnit: Minor | null;
   kind: Kind;
   limitations: string[];
   sources: string[];
@@ -397,9 +398,9 @@ export function promotionCandidates(ds: Dataset, lotRows: LotRow[]): PromotionRo
       const netPrice = single ? netOf(single.price, single.vatRate) : null;
       const cost = single ? unitCost(ds, single.code, end).cost : null;
       const requiredDaily = l.remainingAsOf / l.daysToExpiry!;
-      const maxDiscount = netPrice && cost !== null && netPrice > cost ? ((netPrice - cost) / netPrice) * 100 : null;
+      const maxDiscount = netPrice !== null && cost !== null && netPrice.gt(cost) && !netPrice.isZero() ? netPrice.minus(cost).dividedBy(netPrice).times(100) : null;
       const action = single
-        ? maxDiscount
+        ? maxDiscount !== null
           ? `Time-boxed promotion or bundle on ${single.name} before ${l.expiryDate}; any discount up to ${round2(maxDiscount)}% stays above cost`
           : `Sell or return before ${l.expiryDate}; no margin room for a discount`
         : `Feature drinks that use ${l.item} (${using.map((p) => p.name).join(', ')}) before ${l.expiryDate}`;
@@ -411,13 +412,13 @@ export function promotionCandidates(ds: Dataset, lotRows: LotRow[]): PromotionRo
         action,
         unitsAtRisk: l.projectedLeftover!,
         unit: l.unit,
-        costAtRisk: l.costAtRisk ?? 0,
+        costAtRisk: l.costAtRisk ?? ZERO,
         requiredDailySales: round2(requiredDaily),
         currentDailySales: l.avgDailyDemand,
         requiredUpliftPct: l.avgDailyDemand > 0 ? round2((requiredDaily / l.avgDailyDemand - 1) * 100) : null,
         maxDiscountPct: maxDiscount === null ? null : round2(maxDiscount),
-        netPricePerUnit: netPrice === null ? null : round2(netPrice),
-        costPerUnit: cost === null ? null : round2(cost),
+        netPricePerUnit: netPrice === null ? null : toMinor(netPrice),
+        costPerUnit: cost === null ? null : toMinor(cost),
         kind: 'recommendation',
         limitations: [
           'No promotion history: the effect of a discount on sales volume is not estimated.',
@@ -549,7 +550,7 @@ export function recommendationLines(lots: LotRow[], promos: PromotionRow[], repl
       action: l.status === 'expired_on_arrival' ? `Claim credit from the supplier for lot ${l.noteNo}` : `Check shelf and write off or return lot ${l.noteNo}`,
       quantity: l.remainingAsOf,
       unit: l.unit,
-      rationale: `delivered ${l.delivered} ${l.unit} on ${l.deliveryDate}, expiry ${l.expiryDate}, ${l.remainingAsOf} ${l.unit} not used by recipes (cost ${l.costAtRisk ?? 0} RSD)`,
+      rationale: `delivered ${l.delivered} ${l.unit} on ${l.deliveryDate}, expiry ${l.expiryDate}, ${l.remainingAsOf} ${l.unit} not used by recipes (cost ${toRsdNumber(l.costAtRisk ?? ZERO)} RSD)`,
       confidence: '',
       source: l.sources.join(' | '),
       limitations: 'Book estimate (no physical count); refunds net out within a day.',
@@ -563,7 +564,7 @@ export function recommendationLines(lots: LotRow[], promos: PromotionRow[], repl
       action: p.action,
       quantity: p.unitsAtRisk,
       unit: p.unit,
-      rationale: `forecast ${p.unitsAtRisk} ${p.unit} unsold at expiry (cost ${p.costAtRisk} RSD); needs ${p.requiredDailySales}/day vs ${p.currentDailySales}/day now`,
+      rationale: `forecast ${p.unitsAtRisk} ${p.unit} unsold at expiry (cost ${toRsdNumber(p.costAtRisk)} RSD); needs ${p.requiredDailySales}/day vs ${p.currentDailySales}/day now`,
       confidence: 'low',
       source: p.sources.join(' | '),
       limitations: p.limitations.join(' '),
@@ -604,7 +605,7 @@ export function buildRecommendationsCsv(lines: RecommendationLine[]): string {
 export function buildSalesCsv(rows: SalesPeriodRow[]): string {
   return csv(
     ['period', 'key', 'days', 'code', 'product', 'units', 'gross_revenue_incl_vat', 'net_revenue_excl_vat', 'source'],
-    rows.map((r) => [r.period, r.key, r.days, r.code, r.name, r.units, r.grossRevenue, r.netRevenue, r.source]),
+    rows.map((r) => [r.period, r.key, r.days, r.code, r.name, r.units, toRsdNumber(r.grossRevenue), toRsdNumber(r.netRevenue), r.source]),
     'Units and revenue by product per day, 7-day week and calendar month. Synthetic data.'
   );
 }

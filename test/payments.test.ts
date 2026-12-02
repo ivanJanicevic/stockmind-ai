@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildPaymentCsv } from '../packages/domain/src/payments.js';
+import { toMinor } from '../packages/domain/src/money.js';
 
 test('payment draft is a marked, semicolon CSV with RSD amounts', () => {
   const csv = buildPaymentCsv([
@@ -9,7 +10,7 @@ test('payment draft is a marked, semicolon CSV with RSD amounts', () => {
       status: 'ready',
       recipient: 'Mlečni Dvor Promet d.o.o. (izmišljeno)',
       recipientAccount: '000-0000000000003-00',
-      amount: 35102.8,
+      amount: toMinor(35102.8),
       reference: 'F-MD-2026-55302',
       purpose: 'Plaćanje po računu F-MD-2026-55302',
       valueDate: '2026-12-12',

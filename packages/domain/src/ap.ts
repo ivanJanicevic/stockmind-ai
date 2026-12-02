@@ -4,7 +4,7 @@
 
 import { FILES, ref, type Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
-import { round2 } from './analytics.js';
+import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, toMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
 import { compact } from './parsing.js';
 
 export interface Check {
@@ -12,7 +12,7 @@ export interface Check {
   ok: boolean;
   blocking: boolean; // a failed blocking check holds the payment
   detail: string;
-  impactRsd: number; // amount at stake, incl. VAT (0 if none)
+  impactRsd: Minor; // amount at stake, incl. VAT (0 if none)
   sources: string[];
 }
 
@@ -31,7 +31,7 @@ export interface Revision {
   invoicePdf: string;
   decision: Decision;
   problems: string[];
-  atStakeRsd: number;
+  atStakeRsd: Minor;
   claim?: Claim;
 }
 
@@ -73,16 +73,22 @@ export interface Master {
   dobavljaci: Supplier[];
 }
 
-// Match tolerances and the short-expiry window, plus the agent's approval
-// limit. Amounts are RSD.
+// Match tolerances, the VAT rounding rule and the short-expiry window, plus
+// the agent's approval limit. Amounts and tolerances are in para.
 export interface Policy {
-  approvalLimitRsd: number; // above this an invoice needs a human approval
+  approvalLimitRsd: Minor; // above this an invoice needs a human approval
   shortExpiryDays: number; // expiry this close to delivery is a warning
-  priceToleranceRsd: number; // price differences below this are ignored
-  amountToleranceRsd: number; // line and invoice total differences up to this are ignored
+  priceTolerancePara: Minor; // a unit-price difference is flagged when it rounds to at least this
+  amountTolerancePara: Minor; // line and invoice total differences up to this are ignored
+  vatRounding: VatRounding; // see money.ts (open question OQ-24)
 }
 
-export const MATCH_DEFAULTS = { shortExpiryDays: 7, priceToleranceRsd: 0.005, amountToleranceRsd: 0.01 } as const;
+export const MATCH_DEFAULTS: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'> = {
+  shortExpiryDays: 7,
+  priceTolerancePara: minor(1n),
+  amountTolerancePara: minor(1n),
+  vatRounding: VAT_ROUNDING_DEFAULT,
+};
 
 // The pure inputs of the three-way match.
 export interface MatchInput {
@@ -97,13 +103,12 @@ export interface MatchInput {
   // Master record of the supplier with the invoice's PIB, if any.
   supplier: Supplier | undefined;
   payer: Master['platilac']; // the paying company; not used by any check yet
-  policy: Pick<Policy, 'shortExpiryDays' | 'priceToleranceRsd' | 'amountToleranceRsd'>;
+  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'>;
 }
 
 const ACCOUNT = /^\d{3}-\d{13}-\d{2}$/;
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
-const withVat = (net: number, vatRate: number) => net * (1 + vatRate / 100);
-const money = (n: number) => n.toLocaleString('sr-RS', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : formatSr(n, 2, 2));
 
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
@@ -113,8 +118,9 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   const invSrc = invoice.ref;
   const noteSrc = receipt.ref;
   const checks: Check[] = [];
-  const add = (name: string, ok: boolean, detail: string, sources: string[], impactRsd = 0, blocking = true) =>
-    checks.push({ name, ok, blocking, detail, impactRsd: round2(impactRsd), sources });
+  const add = (name: string, ok: boolean, detail: string, sources: string[], impactRsd: Minor = ZERO, blocking = true) =>
+    checks.push({ name, ok, blocking, detail, impactRsd, sources });
+  const vat = policy.vatRounding;
 
   const invoiceProblems = verifyInvoice(inv, invoice.text);
   const noteProblems = verifyNote(note, receipt.text);
@@ -153,25 +159,25 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
 
     if (!delivered) {
       add(`not_delivered ${line.code}`, false, `${label}: invoiced ${line.quantity} ${line.unit} but not on the delivery note`, lineRef, line.lineTotal);
-    } else if (delivered.quantity !== line.quantity) {
+    } else if (!delivered.quantity.eq(line.quantity)) {
       add(
         `quantity ${line.code}`,
         false,
         `${label}: invoiced ${line.quantity}, delivered ${delivered.quantity} ${line.unit}`,
         lineRef,
-        withVat((line.quantity - delivered.quantity) * line.unitPrice, line.vatRate)
+        withVat(line.quantity.minus(delivered.quantity).times(line.unitPrice), line.vatRate, vat.mode)
       );
     }
 
     if (!agreed) {
       add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in the purchase register`, lineRef);
-    } else if (Math.abs(agreed.price - line.unitPrice) >= policy.priceToleranceRsd) {
+    } else if (toMinor(agreed.price.minus(line.unitPrice).abs()) >= policy.priceTolerancePara) {
       add(
         `price ${line.code}`,
         false,
         `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT)`,
         lineRef,
-        withVat((line.unitPrice - agreed.price) * line.quantity, line.vatRate)
+        withVat(line.unitPrice.minus(agreed.price).times(line.quantity), line.vatRate, vat.mode)
       );
     }
 
@@ -179,8 +185,8 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
       add(`vat_rate ${line.code}`, false, `${label}: invoiced VAT ${line.vatRate}%, register ${agreed.vatRate}%`, lineRef);
     }
 
-    const expected = withVat(line.quantity * line.unitPrice, line.vatRate);
-    if (Math.abs(expected - line.lineTotal) > policy.amountToleranceRsd) {
+    const expected = lineTotal(line, vat);
+    if (absMinor(minor(expected - line.lineTotal)) > policy.amountTolerancePara) {
       add(`line_total ${line.code}`, false, `${label}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
     }
 
@@ -189,19 +195,21 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
       if (days < 0) {
         add(`expired ${line.code}`, false, `${label}: expired ${delivered.expiryDate}, delivered ${note.deliveryDate.value}`, lineRef, line.lineTotal);
       } else if (days <= policy.shortExpiryDays) {
-        add(`short_expiry ${line.code}`, false, `${label}: expires ${delivered.expiryDate}, ${days} days after delivery`, lineRef, 0, false);
+        add(`short_expiry ${line.code}`, false, `${label}: expires ${delivered.expiryDate}, ${days} days after delivery`, lineRef, ZERO, false);
       }
     }
   }
 
   for (const n of note.lines) {
     if (!inv.lines.some((l) => l.code === n.code)) {
-      add(`not_invoiced ${n.code}`, false, `${n.code} ${n.name}: delivered ${n.quantity} ${n.unit} but not invoiced`, [noteSrc], 0, false);
+      add(`not_invoiced ${n.code}`, false, `${n.code} ${n.name}: delivered ${n.quantity} ${n.unit} but not invoiced`, [noteSrc], ZERO, false);
     }
   }
 
-  const sum = inv.lines.reduce((s, l) => s + l.lineTotal, 0);
-  add('invoice_total', Math.abs(sum - inv.totalAmount.value) <= policy.amountToleranceRsd, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
+  // Per-line rounding: the printed line totals must add up to the total. Per
+  // document: the total is recomputed per VAT rate (money.ts, OQ-24).
+  const sum = vat.scope === 'line' ? sumMinor(inv.lines.map((l) => l.lineTotal)) : documentTotal(inv.lines, vat);
+  add('invoice_total', absMinor(minor(sum - inv.totalAmount.value)) <= policy.amountTolerancePara, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
   return checks;
 }
 
@@ -225,7 +233,7 @@ export interface MissingDocument {
   invoiceNo: string;
   supplier: string;
   date: string;
-  totalInclVat: number;
+  totalInclVat: Minor;
   sources: string[];
 }
 
@@ -243,7 +251,7 @@ export function missingDocuments(purchases: Purchase[], invoiceNos: string[]): M
         invoiceNo: no,
         supplier: rows[0]!.supplier,
         date: rows[0]!.date,
-        totalInclVat: round2(rows.reduce((s, p) => s + p.totalInclVat, 0)),
+        totalInclVat: sumMinor(rows.map((p) => p.totalInclVat)),
         sources: rows.map((p) => ref(FILES.purchases, p.line)),
       };
     });

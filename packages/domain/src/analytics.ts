@@ -3,12 +3,11 @@
 // every row lists the source lines it was computed from.
 
 import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
+import { Decimal, minor, netOf, round2, sumMinor, toDecimal, toMinor, toRsdNumber, type Minor } from './money.js';
 
-export const round2 = (n: number) => Math.round(n * 100) / 100;
 const dayMs = 86_400_000;
 const addDays = (date: string, days: number) => new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1;
-const netOf = (gross: number, vatRate: number) => gross / (1 + vatRate / 100);
 
 const matches = (m: Material, p: Purchase) =>
   m.supplierCodes.length ? m.supplierCodes.includes(p.supplierCode) : p.name === m.noteName;
@@ -19,8 +18,8 @@ function priceRow(ds: Dataset, m: Material, date: string): Purchase | undefined 
 }
 
 // Recipe cost of one unit sold, excl. VAT: Σ recipe qty × purchase price ÷ factor.
-export function unitCost(ds: Dataset, code: number, date: string): { cost: number; sources: string[]; missing: string[] } {
-  let cost = 0;
+export function unitCost(ds: Dataset, code: number, date: string): { cost: Decimal; sources: string[]; missing: string[] } {
+  let cost = new Decimal(0);
   const sources: string[] = [];
   const missing: string[] = [];
   for (const part of ds.recipes.get(code) ?? []) {
@@ -30,7 +29,7 @@ export function unitCost(ds: Dataset, code: number, date: string): { cost: numbe
       missing.push(part.material);
       continue;
     }
-    cost += (part.qty * row.price) / m.factor;
+    cost = cost.plus(new Decimal(part.qty).times(row.price).dividedBy(m.factor));
     sources.push(ref(FILES.purchases, row.line));
   }
   return { cost, sources, missing };
@@ -55,11 +54,11 @@ export function stockCheck(ds: Dataset): StockRow[] {
   const used = new Map<string, number>();
   const firstOversell = new Map<string, StockRow['firstOversell']>();
   const deliveredBy = (m: Material, date: string) =>
-    ds.purchases.filter((p) => matches(m, p) && p.date <= date).reduce((sum, p) => sum + p.qty * m.factor, 0);
+    ds.purchases.filter((p) => matches(m, p) && p.date <= date).reduce((sum, p) => sum + p.qty.toNumber() * m.factor, 0);
 
   for (const sale of ds.sales) {
     for (const part of ds.recipes.get(sale.code) ?? []) {
-      const total = (used.get(part.material) ?? 0) + sale.qty * part.qty;
+      const total = (used.get(part.material) ?? 0) + sale.qty.toNumber() * part.qty;
       used.set(part.material, total);
       const m = ds.materials.get(part.material);
       if (!m || firstOversell.has(part.material)) continue;
@@ -73,7 +72,7 @@ export function stockCheck(ds: Dataset): StockRow[] {
   return [...used.entries()].map(([key, usedQty]) => {
     const m = ds.materials.get(key)!;
     const deliveries = ds.purchases.filter((p) => matches(m, p));
-    const delivered = deliveries.reduce((sum, p) => sum + p.qty * m.factor, 0);
+    const delivered = deliveries.reduce((sum, p) => sum + p.qty.toNumber() * m.factor, 0);
     const first = firstOversell.get(key);
     return {
       // Raw materials by key (STOCK-kafa_espresso), bottled items by supplier code (STOCK-OPT-STW-025).
@@ -112,13 +111,13 @@ export function weeklyTrend(ds: Dataset): TrendRow[] {
     let partialWeek = 0;
     for (const s of rows) {
       const week = Math.floor((daysBetween(start, s.date) - 1) / 7);
-      if (week < fullWeeks) weeks[week] = (weeks[week] ?? 0) + s.qty;
-      else partialWeek += s.qty;
+      if (week < fullWeeks) weeks[week] = (weeks[week] ?? 0) + s.qty.toNumber();
+      else partialWeek += s.qty.toNumber();
     }
     const first = weeks[0]!;
     const last = weeks.at(-1)!;
     const changePct = first ? round2(((last - first) / first) * 100) : null;
-    const priceUnchanged = new Set(rows.map((s) => s.unitPrice)).size <= 1;
+    const priceUnchanged = new Set(rows.map((s) => s.unitPrice.toString())).size <= 1;
     return {
       id: `TREND-${p.code}`,
       code: p.code,
@@ -138,8 +137,8 @@ export interface PriceChangeRow {
   item: string;
   date: string;
   invoiceNo: string;
-  from: number;
-  to: number;
+  from: Decimal; // unit price excl. VAT
+  to: Decimal;
   changePct: number;
   sources: string[];
 }
@@ -155,7 +154,7 @@ export function priceChanges(ds: Dataset): PriceChangeRow[] {
       for (let i = 1; i < history.length; i++) {
         const before = history[i - 1]!;
         const after = history[i]!;
-        if (after.price > before.price) {
+        if (after.price.gt(before.price)) {
           rows.push({
             id: `PRICE-${m.key}${codes.length > 1 ? `-${code}` : ''}`,
             item: m.noteName,
@@ -163,7 +162,7 @@ export function priceChanges(ds: Dataset): PriceChangeRow[] {
             invoiceNo: after.invoiceNo,
             from: before.price,
             to: after.price,
-            changePct: round2(((after.price - before.price) / before.price) * 100),
+            changePct: round2(after.price.minus(before.price).dividedBy(before.price).times(100)),
             sources: [ref(FILES.purchases, before.line), ref(FILES.purchases, after.line)],
           });
           break;
@@ -181,9 +180,9 @@ export interface MarginRow {
   id: string;
   code: number;
   name: string;
-  netPrice: number;
-  costBefore: number;
-  costAfter: number;
+  netPrice: Minor;
+  costBefore: Minor;
+  costAfter: Minor;
   marginBeforePct: number;
   marginAfterPct: number;
   flagged: boolean;
@@ -199,19 +198,19 @@ export function unitMargins(ds: Dataset, split = splitDate(ds)): MarginRow[] {
     const netPrice = netOf(p.price, p.vatRate);
     const before = unitCost(ds, p.code, beforeDate);
     const after = unitCost(ds, p.code, endDate);
-    const marginBeforePct = ((netPrice - before.cost) / netPrice) * 100;
-    const marginAfterPct = ((netPrice - after.cost) / netPrice) * 100;
+    const marginBeforePct = netPrice.minus(before.cost).dividedBy(netPrice).times(100);
+    const marginAfterPct = netPrice.minus(after.cost).dividedBy(netPrice).times(100);
     return {
       id: `MARGIN-${p.code}`,
       code: p.code,
       name: p.name,
-      netPrice: round2(netPrice),
-      costBefore: round2(before.cost),
-      costAfter: round2(after.cost),
+      netPrice: toMinor(netPrice),
+      costBefore: toMinor(before.cost),
+      costAfter: toMinor(after.cost),
       marginBeforePct: round2(marginBeforePct),
       marginAfterPct: round2(marginAfterPct),
       // Only compare when every ingredient had a purchase price on both dates.
-      flagged: !before.missing.length && !after.missing.length && marginBeforePct - marginAfterPct >= 1,
+      flagged: !before.missing.length && !after.missing.length && marginBeforePct.minus(marginAfterPct).gte(1),
       sources: [...new Set([...before.sources, ...after.sources])],
     };
   });
@@ -223,12 +222,12 @@ export interface PnlRow {
   from: string;
   to: string;
   days: number;
-  netSales: number;
-  cogs: number;
-  grossMargin: number;
-  fixedCosts: number;
+  netSales: Minor;
+  cogs: Minor;
+  grossMargin: Minor;
+  fixedCosts: Minor;
   costMonth: string;
-  monthlyResult: number;
+  monthlyResult: Minor;
   formula: string;
   sources: string[];
 }
@@ -236,9 +235,9 @@ export interface PnlRow {
 export interface CostChangeRow {
   id: string;
   category: string;
-  before: number;
-  after: number;
-  delta: number;
+  before: Minor;
+  after: Minor;
+  delta: Minor;
   sources: string[];
 }
 
@@ -252,7 +251,7 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
     { id: 'PNL-BEFORE', period: 'before price rise', from: first, to: addDays(split, -1) },
     { id: 'PNL-AFTER', period: 'after price rise', from: split, to: last },
   ];
-  const costCache = new Map<string, number>();
+  const costCache = new Map<string, Decimal>();
   const costOf = (code: number, date: string) => {
     const key = `${code}|${date}`;
     if (!costCache.has(key)) costCache.set(key, unitCost(ds, code, date).cost);
@@ -261,26 +260,26 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
 
   const pnl = periods.map(({ id, period, from, to }) => {
     const rows = ds.sales.filter((s) => s.date >= from && s.date <= to);
-    const netSales = rows.reduce((sum, s) => sum + netOf(s.amount, s.vatRate), 0);
-    const cogs = rows.reduce((sum, s) => sum + s.qty * costOf(s.code, s.date), 0);
+    const netSales = rows.reduce((sum, s) => sum.plus(netOf(s.amount, s.vatRate)), new Decimal(0));
+    const cogs = rows.reduce((sum, s) => sum.plus(s.qty.times(costOf(s.code, s.date))), new Decimal(0));
     const days = daysBetween(from, to);
     const costMonth = from.slice(0, 7);
     const monthCosts = ds.costs.filter((c) => c.month === costMonth);
-    const fixedCosts = monthCosts.reduce((sum, c) => sum + c.net, 0);
-    const grossMargin = netSales - cogs;
+    const fixedCosts = sumMinor(monthCosts.map((c) => c.net));
+    const grossMargin = netSales.minus(cogs);
     return {
       id,
       period,
       from,
       to,
       days,
-      netSales: round2(netSales),
-      cogs: round2(cogs),
-      grossMargin: round2(grossMargin),
-      fixedCosts: round2(fixedCosts),
+      netSales: toMinor(netSales),
+      cogs: toMinor(cogs),
+      grossMargin: toMinor(grossMargin),
+      fixedCosts,
       costMonth,
-      monthlyResult: round2((grossMargin / days) * 30 - fixedCosts),
-      formula: `(${round2(grossMargin)} / ${days}) × 30 − ${round2(fixedCosts)}`,
+      monthlyResult: toMinor(grossMargin.dividedBy(days).times(30).minus(toDecimal(fixedCosts))),
+      formula: `(${toRsdNumber(toMinor(grossMargin))} / ${days}) × 30 − ${toRsdNumber(fixedCosts)}`,
       sources: [
         `${FILES.sales}:${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows)`,
         ...monthCosts.map((c) => ref(FILES.costs, c.line)),
@@ -294,17 +293,17 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
     .map((category) => {
       const b = before!.filter((c) => c.category === category);
       const a = after!.filter((c) => c.category === category);
-      const sum = (rows: typeof b) => rows.reduce((s, c) => s + c.net, 0);
+      const sum = (rows: typeof b) => sumMinor(rows.map((c) => c.net));
       return {
         id: `COST-${category}`,
         category,
-        before: round2(sum(b)),
-        after: round2(sum(a)),
-        delta: round2(sum(a) - sum(b)),
+        before: sum(b),
+        after: sum(a),
+        delta: minor(sum(a) - sum(b)),
         sources: [...b, ...a].map((c) => ref(FILES.costs, c.line)),
       };
     })
-    .filter((c) => c.delta !== 0);
+    .filter((c) => c.delta !== 0n);
 
   return { pnl, costChanges };
 }
