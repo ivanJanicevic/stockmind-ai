@@ -64,6 +64,9 @@ import {
   type PlanningSection,
   type TimelineEntry,
   pdfText,
+  refsAsText,
+  textRef,
+  type SourceRef,
 } from '../packages/domain/src/index.js';
 import { WhenAnyAnswer, WhenInferenceCompleted, answerText } from './events.js';
 import { pageHtml, startDashboard } from './dashboard.js';
@@ -149,7 +152,7 @@ const ds = loadDataset();
 const master = loadMaster();
 const { pnl, costChanges } = periodResult(ds);
 
-type Row = { id: string; sources: string[]; flagged?: boolean; oversold?: boolean; flag?: string; status?: string; rank?: number };
+type Row = { id: string; sources: SourceRef[]; flagged?: boolean; oversold?: boolean; flag?: string; status?: string; rank?: number };
 const stockRows: Row[] = stockCheck(ds);
 const trendRows: Row[] = weeklyTrend(ds).filter((r) => r.weeks.some((w) => w > 0));
 const profitRows = productProfit(ds);
@@ -363,7 +366,7 @@ function computePlanning(): PlanningSection {
         code: l.code,
         quantity: l.quantity,
         expiryDate: l.expiryDate,
-        source: `text/${c.noteFile}: "${l.quote}"`,
+        source: textRef(`text/${c.noteFile}`, l.quote),
       });
     }
   }
@@ -460,7 +463,9 @@ function reviewItems(): Map<string, unknown> {
   for (const a of state.analyses) {
     for (const f of a.accepted) {
       const id = `F-${++n}`;
-      items.set(id, { id, analyst: a.agent, finding: f, data: a.rows.find((r) => r.id === f.id) });
+      // The finding's sources are its row's, already in `data`.
+      const finding = { id: f.id, severity: f.severity, headline: f.headline, explanation: f.explanation, action: f.action };
+      items.set(id, { id, analyst: a.agent, finding, data: a.rows.find((r) => r.id === f.id) });
     }
   }
   for (const c of state.cases) {
@@ -843,12 +848,14 @@ function snapshot(): unknown {
         }
       : null,
   };
-  const lines = sourceTexts(s);
-  return { ...s, refs: { lines, headers: csvHeaders(lines), articles } };
+  // Sources as the dashboard prints them (formatRef strings).
+  const plain = JSON.parse(JSON.stringify(s, refsAsText)) as Record<string, unknown>;
+  const lines = sourceTexts(plain);
+  return { ...plain, refs: { lines, headers: csvHeaders(lines), articles } };
 }
 
-function reviewItemRef(item: unknown): { label: string; sources: string[] } {
-  const i = item as { id: string; analyst?: string; finding?: { id: string; headline: string }; data?: { sources?: string[] }; supplier?: string; decision?: string };
+function reviewItemRef(item: unknown): { label: string; sources: SourceRef[] } {
+  const i = item as { id: string; analyst?: string; finding?: { id: string; headline: string }; data?: { sources?: SourceRef[] }; supplier?: string; decision?: string };
   if (i.finding) return { label: `${i.analyst} · ${i.finding.id}: ${i.finding.headline}`, sources: i.data?.sources ?? [] };
   return { label: `Payment check · ${i.id.slice(3)} (${i.supplier}): ${i.decision}`, sources: [] };
 }

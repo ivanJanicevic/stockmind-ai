@@ -5,6 +5,7 @@
 
 import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
 import { round2, unitCost } from './analytics.js';
+import { formatRef, uniqueRefs, type SourceRef } from './sources.js';
 
 const dayMs = 86_400_000;
 const addDays = (date: string, days: number) => new Date(Date.parse(date) + days * dayMs).toISOString().slice(0, 10);
@@ -38,7 +39,7 @@ export interface SalesPeriodRow {
   units: number;
   grossRevenue: number; // incl. VAT
   netRevenue: number; // excl. VAT
-  source: string;
+  source: SourceRef;
 }
 
 // Units and revenue per product for every day, 7-day week and calendar month
@@ -61,7 +62,7 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
       const id = `${period}|${key}|${s.code}`;
       let g = groups.get(id);
       if (!g) {
-        g = { period, key, days, code: s.code, name: s.name, units: 0, grossRevenue: 0, netRevenue: 0, source: '', lines: [] };
+        g = { period, key, days, code: s.code, name: s.name, units: 0, grossRevenue: 0, netRevenue: 0, source: ref(FILES.sales), lines: [] };
         groups.set(id, g);
       }
       g.units += s.qty;
@@ -74,7 +75,7 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
     ...g,
     grossRevenue: round2(g.grossRevenue),
     netRevenue: round2(g.netRevenue),
-    source: `${FILES.sales}:${Math.min(...lines)}..${Math.max(...lines)} (${lines.length} rows)`,
+    source: ref(FILES.sales, `${Math.min(...lines)}..${Math.max(...lines)} (${lines.length} rows)`),
   }));
 }
 
@@ -91,7 +92,7 @@ export interface ProfitRow {
   avgProfitPerUnit: number; // realised: total gross profit ÷ units
   currentProfitPerUnit: number; // today: current price excl. VAT − current recipe cost
   costMissing: string[]; // ingredients without a purchase price (then cost is incomplete)
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Profit per unit and total profit per product, ranked by total gross profit.
@@ -126,7 +127,7 @@ export function productProfit(ds: Dataset): ProfitRow[] {
         currentProfitPerUnit: round2(netOf(p.price, p.vatRate) - now.cost),
         costMissing: missing,
         sources: [
-          ...(sales.length ? [`${FILES.sales}:${sales[0]!.line}..${sales.at(-1)!.line} (${sales.length} rows)`] : []),
+          ...(sales.length ? [ref(FILES.sales, `${sales[0]!.line}..${sales.at(-1)!.line} (${sales.length} rows)`)] : []),
           ...now.sources,
         ],
       };
@@ -146,7 +147,7 @@ export interface ComparisonRow {
   latest: number;
   changePct: number | null;
   flag: 'rising' | 'falling' | 'stable' | 'too few sales';
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Last full 7-day week vs the week before (equivalent periods). Months are not
@@ -187,7 +188,8 @@ export function periodComparison(ds: Dataset): { rows: ComparisonRow[]; monthly:
       latest,
       changePct,
       flag,
-      sources: [prev?.source, last?.source].filter((s): s is string => !!s),
+      // No sales in either week: the zeros come from the whole POS export.
+      sources: prev || last ? [prev?.source, last?.source].filter((s): s is SourceRef => !!s) : [ref(FILES.sales)],
     };
   });
   return { rows, monthly };
@@ -204,7 +206,7 @@ export interface Lot {
   deliveryDate: string;
   expiryDate: string | null;
   quantity: number; // in recipe units (g, l, kom)
-  source: string;
+  source: SourceRef;
 }
 
 export interface NoteLot {
@@ -213,7 +215,7 @@ export interface NoteLot {
   code: string;
   quantity: number;
   expiryDate: string; // '' if not printed
-  source: string;
+  source: SourceRef; // the delivery-note line it was read from
 }
 
 // Lots per material from verified delivery-note lines, plus register deliveries
@@ -266,6 +268,9 @@ export function demandStats(byDay: Map<string, number> | undefined, asOf: string
   return { avgDaily: avg, cv: avg > 0 ? sd / avg : null, days: windowDays };
 }
 
+// Recipe consumption of every sale, as cited by lot and replenishment rows.
+const RECIPE_USE = ref(`${FILES.sales} (recipe use, ${FILES.recipes})`);
+
 export type LotStatus = 'used_up' | 'expired_on_arrival' | 'expired_unsold' | 'at_risk' | 'ok' | 'beyond_horizon' | 'unknown_expiry';
 
 export interface LotRow {
@@ -285,7 +290,7 @@ export interface LotRow {
   projectedLeftover: number | null; // forecast: book stock left when the lot expires
   costAtRisk: number | null; // projected or actual leftover × purchase cost (excl. VAT)
   kind: Kind;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Allocates demand to lots earliest-expiry-first (only lots already delivered
@@ -355,7 +360,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = ds.sales.at(-1)!.date):
         projectedLeftover: leftover === null ? null : round2(leftover),
         costAtRisk: leftover ? round2(leftover * unitCostNow) : null,
         kind: forecast ? 'forecast' : 'fact',
-        sources: [l.source, `${FILES.sales} (recipe use, ${FILES.recipes})`],
+        sources: [l.source, RECIPE_USE],
       });
     }
   }
@@ -379,7 +384,7 @@ export interface PromotionRow {
   costPerUnit: number | null;
   kind: Kind;
   limitations: string[];
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Promotion candidates only for lots forecast to expire with stock left. The
@@ -454,7 +459,7 @@ export interface ReplenishmentRow {
   confidence: Confidence;
   missing: string[];
   kind: Kind;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Order proposal per material:
@@ -510,7 +515,8 @@ export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningPa
             confidence,
             missing,
             kind: orderQuantity === null ? 'forecast' : 'recommendation',
-            sources: [...new Set([...lots.flatMap((l) => l.sources), ...(lead !== null ? [FILES.planning] : [])])].slice(0, 7),
+            // No lots (never delivered): the demand side is still sourced.
+            sources: lots.length || lead !== null ? uniqueRefs([...lots.flatMap((l) => l.sources), ...(lead !== null ? [ref(FILES.planning)] : [])]).slice(0, 7) : [RECIPE_USE],
           };
         });
 }
@@ -551,7 +557,7 @@ export function recommendationLines(lots: LotRow[], promos: PromotionRow[], repl
       unit: l.unit,
       rationale: `delivered ${l.delivered} ${l.unit} on ${l.deliveryDate}, expiry ${l.expiryDate}, ${l.remainingAsOf} ${l.unit} not used by recipes (cost ${l.costAtRisk ?? 0} RSD)`,
       confidence: '',
-      source: l.sources.join(' | '),
+      source: l.sources.map(formatRef).join(' | '),
       limitations: 'Book estimate (no physical count); refunds net out within a day.',
     });
   }
@@ -565,7 +571,7 @@ export function recommendationLines(lots: LotRow[], promos: PromotionRow[], repl
       unit: p.unit,
       rationale: `forecast ${p.unitsAtRisk} ${p.unit} unsold at expiry (cost ${p.costAtRisk} RSD); needs ${p.requiredDailySales}/day vs ${p.currentDailySales}/day now`,
       confidence: 'low',
-      source: p.sources.join(' | '),
+      source: p.sources.map(formatRef).join(' | '),
       limitations: p.limitations.join(' '),
     });
   }
@@ -586,7 +592,7 @@ export function recommendationLines(lots: LotRow[], promos: PromotionRow[], repl
       unit: r.orderQuantity === null ? '' : r.purchaseUnit,
       rationale: `book stock ${r.bookStock} ${r.unit}, average ${r.avgDailyDemand} ${r.unit}/day over ${PLANNING_RULES.demandWindowDays} days, ${r.daysOfCover ?? '–'} days of cover${r.reorderPoint !== null ? `, reorder point ${r.reorderPoint} ${r.unit}` : ''}`,
       confidence: r.confidence,
-      source: r.sources.join(' | '),
+      source: r.sources.map(formatRef).join(' | '),
       limitations: `Missing: ${r.missing.join('; ')}`,
     });
   }
@@ -604,7 +610,7 @@ export function buildRecommendationsCsv(lines: RecommendationLine[]): string {
 export function buildSalesCsv(rows: SalesPeriodRow[]): string {
   return csv(
     ['period', 'key', 'days', 'code', 'product', 'units', 'gross_revenue_incl_vat', 'net_revenue_excl_vat', 'source'],
-    rows.map((r) => [r.period, r.key, r.days, r.code, r.name, r.units, r.grossRevenue, r.netRevenue, r.source]),
+    rows.map((r) => [r.period, r.key, r.days, r.code, r.name, r.units, r.grossRevenue, r.netRevenue, formatRef(r.source)]),
     'Units and revenue by product per day, 7-day week and calendar month. Synthetic data.'
   );
 }

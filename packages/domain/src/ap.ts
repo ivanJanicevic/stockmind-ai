@@ -6,6 +6,7 @@ import { FILES, ref, type Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
 import { round2 } from './analytics.js';
 import { compact } from './parsing.js';
+import type { SourceRef } from './sources.js';
 
 export interface Check {
   name: string;
@@ -13,7 +14,7 @@ export interface Check {
   blocking: boolean; // a failed blocking check holds the payment
   detail: string;
   impactRsd: number; // amount at stake, incl. VAT (0 if none)
-  sources: string[];
+  sources: SourceRef[];
 }
 
 export interface Claim {
@@ -89,9 +90,9 @@ export interface MatchInput {
   // The invoice as read by the clerk, the text it was read from and how that
   // text is cited. `registerNo` keys the agreed lines: the invoice's own
   // number, or the original's for a corrected invoice.
-  invoice: { doc: InvoiceDoc; text: string; ref: string; registerNo: string };
+  invoice: { doc: InvoiceDoc; text: string; ref: SourceRef; registerNo: string };
   // Our confirmed receiving record; for now the delivery note as read.
-  receipt: { doc: NoteDoc; text: string; ref: string };
+  receipt: { doc: NoteDoc; text: string; ref: SourceRef };
   // Agreed price lines for this invoice (for now its purchase register rows).
   priceLines: Purchase[];
   // Master record of the supplier with the invoice's PIB, if any.
@@ -113,7 +114,7 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   const invSrc = invoice.ref;
   const noteSrc = receipt.ref;
   const checks: Check[] = [];
-  const add = (name: string, ok: boolean, detail: string, sources: string[], impactRsd = 0, blocking = true) =>
+  const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd = 0, blocking = true) =>
     checks.push({ name, ok, blocking, detail, impactRsd: round2(impactRsd), sources });
 
   const invoiceProblems = verifyInvoice(inv, invoice.text);
@@ -121,12 +122,12 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
   add('note_sources', !noteProblems.length, noteProblems.join('; ') || 'every extracted value matches a quote in the delivery note', [noteSrc]);
 
-  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, FILES.suppliers]);
+  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, ref(FILES.suppliers)]);
   add(
     'bank_account',
     !!supplier && ACCOUNT.test(inv.supplierAccount.value) && inv.supplierAccount.value === supplier.racun,
     supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
-    [invSrc, FILES.suppliers]
+    [invSrc, ref(FILES.suppliers)]
   );
   add('same_supplier', compact(note.supplierPib.value) === compact(inv.supplierPib.value), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${note.supplierPib.value}`, [invSrc, noteSrc]);
   add('note_reference', compact(inv.deliveryNote.value) === compact(note.noteNumber.value), `invoice refers to ${inv.deliveryNote.value}, delivery note is ${note.noteNumber.value}`, [invSrc, noteSrc]);
@@ -135,7 +136,7 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   // replaces; its own number may be new or the same.
   const registerNo = invoice.registerNo;
   const register = priceLines;
-  add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [FILES.purchases]);
+  add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [ref(FILES.purchases)]);
 
   // Dates are cross-checked, not just found somewhere in the document: the
   // delivery date must be the register's receipt date (it drives the expiry
@@ -226,7 +227,7 @@ export interface MissingDocument {
   supplier: string;
   date: string;
   totalInclVat: number;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Invoices in the purchase register with no invoice document to check.

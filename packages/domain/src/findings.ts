@@ -3,6 +3,7 @@
 // in that row. Anything else is rejected and listed in the report.
 
 import { extractJson, isObject, unsourcedFigures, type Parsed } from './parsing.js';
+import { refsAsText, type SourceRef } from './sources.js';
 
 export type Severity = 'high' | 'medium' | 'low';
 
@@ -12,6 +13,7 @@ export interface Finding {
   headline: string;
   explanation: string;
   action: string;
+  sources: SourceRef[]; // the cited row's sources
 }
 
 export interface Rejected {
@@ -32,11 +34,11 @@ export interface Review {
 
 const SEVERITIES = new Set(['high', 'medium', 'low']);
 
-// The figures a finding may use: the cited data as JSON, plus each of its
-// numbers written with cents (JSON prints 349450 and 806.4, people write
-// "349.450,00" and "806,40").
+// The figures a finding may use: the cited data as JSON (sources printed as
+// formatRef does), plus each of its numbers written with cents (JSON prints
+// 349450 and 806.4, people write "349.450,00" and "806,40").
 export function allowedFigures(data: unknown): string {
-  const json = JSON.stringify(data);
+  const json = JSON.stringify(data, refsAsText);
   const numbers = json.match(/-?\d+(?:\.\d+)?/g) ?? [];
   return `${json}\n${numbers.map((n) => Math.abs(Number(n)).toFixed(2)).join(' ')}`;
 }
@@ -56,6 +58,7 @@ export function parseFindings(answer: string, rows: ReadonlyMap<string, unknown>
         headline: text(item, 'headline'),
         explanation: text(item, 'explanation'),
         action: text(item, 'action'),
+        sources: [],
       };
       const label = `${f.id || '(no id)'}: ${f.headline}`;
       const row = rows.get(f.id);
@@ -72,7 +75,7 @@ export function parseFindings(answer: string, rows: ReadonlyMap<string, unknown>
         rejected.push({ item: label, reason: `figures not in row ${f.id}: ${unsourced.join(', ')}` });
         continue;
       }
-      accepted.push(f);
+      accepted.push({ ...f, sources: (row as { sources?: SourceRef[] }).sources ?? [] });
     }
     return { ok: true, value: { accepted, rejected } };
   } catch (error) {

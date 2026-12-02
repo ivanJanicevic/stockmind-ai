@@ -10,6 +10,7 @@ import {
   unitMargins,
   weeklyTrend,
 } from '../packages/domain/src/analytics.js';
+import { formatRef } from '../packages/domain/src/sources.js';
 
 // These run on the committed dataset: they prove every headline figure in the
 // report is computed from data/, not written by a model.
@@ -37,7 +38,7 @@ test('stock check: only Schweppes Tonic is sold beyond deliveries', () => {
     used: 25,
     delivered: 24,
   });
-  assert.ok(tonic.sources.includes('promet_2026-11-26_do_2026-12-25.csv:1905'));
+  assert.ok(tonic.sources.map(formatRef).includes('promet_2026-11-26_do_2026-12-25.csv:1905'));
 });
 
 test('weekly trend flags only Karamel latte', () => {

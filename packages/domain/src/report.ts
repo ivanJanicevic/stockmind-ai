@@ -6,6 +6,7 @@ import type { ApCase, Decision, MissingDocument } from './ap.js';
 import type { Finding, Rejected, Review } from './findings.js';
 import type { ComparisonRow, LotRow, PlanningParams, ProfitRow, PromotionRow, RecommendationLine, ReplenishmentRow } from './planning.js';
 import { PLANNING_RULES } from './planning.js';
+import { formatRef, type SourceRef } from './sources.js';
 
 export interface PlanningSection {
   asOf: string;
@@ -33,13 +34,13 @@ const LABEL: Record<Decision, string> = {
 
 export const rsd = (n: number) => `${n.toLocaleString('sr-RS', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RSD`;
 const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
-const src = (sources: string[]) => (sources.length ? ` _(${sources.map((s) => `\`${s}\``).join(', ')})_` : '');
+const src = (sources: SourceRef[]) => (sources.length ? ` _(${sources.map((s) => `\`${formatRef(s)}\``).join(', ')})_` : '');
 
 export interface AnalystResult {
   key: string;
   title: string;
   agent: string;
-  rows: { id: string; sources: string[] }[];
+  rows: { id: string; sources: SourceRef[] }[];
   flaggedIds: string[];
   accepted: Finding[];
   rejected: Rejected[];

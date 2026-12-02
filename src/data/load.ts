@@ -9,6 +9,7 @@ import {
   FILES,
   findSupplier,
   registerLines,
+  textRef,
   type ApCase,
   type Component,
   type Cost,
@@ -194,8 +195,8 @@ export function matchInputOf(c: ApCase, purchases: Purchase[], master: Master): 
   const invoice = c.invoice!;
   const registerNo = c.corrects?.invoiceNo ?? invoice.invoiceNumber.value;
   return {
-    invoice: { doc: invoice, text: c.invoiceText, ref: c.invoiceRef, registerNo },
-    receipt: { doc: c.note!, text: c.noteText, ref: `text/${c.noteFile}` },
+    invoice: { doc: invoice, text: c.invoiceText, ref: textRef(c.invoiceRef), registerNo },
+    receipt: { doc: c.note!, text: c.noteText, ref: textRef(`text/${c.noteFile}`) },
     priceLines: registerLines(purchases, registerNo),
     supplier: findSupplier(master, invoice.supplierPib.value),
     payer: master.platilac,
