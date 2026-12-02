@@ -2,7 +2,7 @@
 // delivery note and the agreed purchase prices, then the payment decision.
 // All of this is deterministic; the clerk agents only read the documents.
 
-import { FILES, readText, ref, type Purchase } from './data/load.js';
+import { FILES, ref, type Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
 import { round2 } from './analytics.js';
 import { compact } from './parsing.js';
@@ -73,55 +73,54 @@ export interface Master {
   dobavljaci: Supplier[];
 }
 
-export const loadMaster = (): Master => JSON.parse(readText(FILES.suppliers)) as Master;
+// Match tolerances and the short-expiry window, plus the agent's approval
+// limit. Amounts are RSD.
+export interface Policy {
+  approvalLimitRsd: number; // above this an invoice needs a human approval
+  shortExpiryDays: number; // expiry this close to delivery is a warning
+  priceToleranceRsd: number; // price differences below this are ignored
+  amountToleranceRsd: number; // line and invoice total differences up to this are ignored
+}
+
+export const MATCH_DEFAULTS = { shortExpiryDays: 7, priceToleranceRsd: 0.005, amountToleranceRsd: 0.01 } as const;
+
+// The pure inputs of the three-way match.
+export interface MatchInput {
+  // The invoice as read by the clerk, the text it was read from and how that
+  // text is cited. `registerNo` keys the agreed lines: the invoice's own
+  // number, or the original's for a corrected invoice.
+  invoice: { doc: InvoiceDoc; text: string; ref: string; registerNo: string };
+  // Our confirmed receiving record; for now the delivery note as read.
+  receipt: { doc: NoteDoc; text: string; ref: string };
+  // Agreed price lines for this invoice (for now its purchase register rows).
+  priceLines: Purchase[];
+  // Master record of the supplier with the invoice's PIB, if any.
+  supplier: Supplier | undefined;
+  payer: Master['platilac']; // the paying company; not used by any check yet
+  policy: Pick<Policy, 'shortExpiryDays' | 'priceToleranceRsd' | 'amountToleranceRsd'>;
+}
 
 const ACCOUNT = /^\d{3}-\d{13}-\d{2}$/;
-const SHORT_EXPIRY_DAYS = 7;
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 const withVat = (net: number, vatRate: number) => net * (1 + vatRate / 100);
 const money = (n: number) => n.toLocaleString('sr-RS', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// Pairs faktura-NN-x.txt with otpremnica-NN-x.txt.
-export function loadCases(files: string[]): ApCase[] {
-  return files
-    .filter((f) => f.startsWith('faktura-'))
-    .sort()
-    .map((invoiceFile) => {
-      const noteFile = invoiceFile.replace(/^faktura-/, 'otpremnica-');
-      return {
-        id: /faktura-(\d+)/.exec(invoiceFile)![1]!,
-        invoiceFile,
-        noteFile,
-        invoicePdf: `data/fakture/${invoiceFile.replace(/\.txt$/, '.pdf')}`,
-        invoiceRef: `text/${invoiceFile}`,
-        version: 1,
-        history: [],
-        invoiceText: readText(`text/${invoiceFile}`),
-        noteText: readText(`text/${noteFile}`),
-        checks: [],
-        errors: [],
-        done: false,
-      };
-    });
-}
-
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
-export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): Check[] {
-  const inv = c.invoice!;
-  const note = c.note!;
-  const invSrc = c.invoiceRef;
-  const noteSrc = `text/${c.noteFile}`;
+export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }: MatchInput): Check[] {
+  const inv = invoice.doc;
+  const note = receipt.doc;
+  const invSrc = invoice.ref;
+  const noteSrc = receipt.ref;
   const checks: Check[] = [];
   const add = (name: string, ok: boolean, detail: string, sources: string[], impactRsd = 0, blocking = true) =>
     checks.push({ name, ok, blocking, detail, impactRsd: round2(impactRsd), sources });
 
-  const invoiceProblems = verifyInvoice(inv, c.invoiceText);
-  const noteProblems = verifyNote(note, c.noteText);
+  const invoiceProblems = verifyInvoice(inv, invoice.text);
+  const noteProblems = verifyNote(note, receipt.text);
   add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
   add('note_sources', !noteProblems.length, noteProblems.join('; ') || 'every extracted value matches a quote in the delivery note', [noteSrc]);
 
-  const supplier = findSupplier(master, inv.supplierPib.value);
   add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, FILES.suppliers]);
   add(
     'bank_account',
@@ -134,8 +133,8 @@ export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): 
 
   // A corrected invoice is matched against the agreed lines of the invoice it
   // replaces; its own number may be new or the same.
-  const registerNo = c.corrects?.invoiceNo ?? inv.invoiceNumber.value;
-  const register = purchases.filter((p) => compact(p.invoiceNo) === compact(registerNo));
+  const registerNo = invoice.registerNo;
+  const register = priceLines;
   add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [FILES.purchases]);
 
   // Dates are cross-checked, not just found somewhere in the document: the
@@ -166,7 +165,7 @@ export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): 
 
     if (!agreed) {
       add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in the purchase register`, lineRef);
-    } else if (Math.abs(agreed.price - line.unitPrice) >= 0.005) {
+    } else if (Math.abs(agreed.price - line.unitPrice) >= policy.priceToleranceRsd) {
       add(
         `price ${line.code}`,
         false,
@@ -181,7 +180,7 @@ export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): 
     }
 
     const expected = withVat(line.quantity * line.unitPrice, line.vatRate);
-    if (Math.abs(expected - line.lineTotal) > 0.01) {
+    if (Math.abs(expected - line.lineTotal) > policy.amountToleranceRsd) {
       add(`line_total ${line.code}`, false, `${label}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
     }
 
@@ -189,7 +188,7 @@ export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): 
       const days = daysFrom(note.deliveryDate.value, delivered.expiryDate);
       if (days < 0) {
         add(`expired ${line.code}`, false, `${label}: expired ${delivered.expiryDate}, delivered ${note.deliveryDate.value}`, lineRef, line.lineTotal);
-      } else if (days <= SHORT_EXPIRY_DAYS) {
+      } else if (days <= policy.shortExpiryDays) {
         add(`short_expiry ${line.code}`, false, `${label}: expires ${delivered.expiryDate}, ${days} days after delivery`, lineRef, 0, false);
       }
     }
@@ -202,18 +201,22 @@ export function matchInvoice(c: ApCase, purchases: Purchase[], master: Master): 
   }
 
   const sum = inv.lines.reduce((s, l) => s + l.lineTotal, 0);
-  add('invoice_total', Math.abs(sum - inv.totalAmount.value) <= 0.01, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
+  add('invoice_total', Math.abs(sum - inv.totalAmount.value) <= policy.amountToleranceRsd, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
   return checks;
 }
 
-export const blockingFailures = (c: ApCase) => c.checks.filter((x) => !x.ok && x.blocking);
+// Agreed lines in the purchase register for one invoice number.
+export const registerLines = (purchases: Purchase[], invoiceNo: string) => purchases.filter((p) => compact(p.invoiceNo) === compact(invoiceNo));
 
-// --approve only releases invoices above the agent's limit; it never
-// overrides a failed check or an agent error.
-export function decide(c: ApCase, limitRsd: number, approved: ReadonlySet<string> = new Set()): Decision {
+export const blockingFailures = (c: Pick<ApCase, 'checks'>) => c.checks.filter((x) => !x.ok && x.blocking);
+
+// An approval names an invoice number (upper case) or a case id. It only
+// releases invoices above the agent's limit; it never overrides a failed
+// check or an agent error.
+export function decide(c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'>, policy: Pick<Policy, 'approvalLimitRsd'>, approvals: readonly string[] = []): Decision {
   if (!c.invoice || !c.note || c.errors.length > 0 || blockingFailures(c).length > 0) return 'held';
-  if (c.invoice.totalAmount.value > limitRsd) {
-    return approved.has(c.invoice.invoiceNumber.value.toUpperCase()) || approved.has(c.id) ? 'approved' : 'needs_approval';
+  if (c.invoice.totalAmount.value > policy.approvalLimitRsd) {
+    return approvals.includes(c.invoice.invoiceNumber.value.toUpperCase()) || approvals.includes(c.id) ? 'approved' : 'needs_approval';
   }
   return 'ready';
 }
@@ -227,10 +230,13 @@ export interface MissingDocument {
 }
 
 // Invoices in the purchase register with no invoice document to check.
-export function missingDocuments(purchases: Purchase[], cases: ApCase[]): MissingDocument[] {
+// `invoiceNos`: the invoice numbers we hold documents for (incl. the
+// originals that corrected invoices replace), matched as compact keys.
+export function missingDocuments(purchases: Purchase[], invoiceNos: string[]): MissingDocument[] {
+  const have = new Set(invoiceNos.map(compact));
   const numbers = [...new Set(purchases.map((p) => p.invoiceNo))];
   return numbers
-    .filter((no) => !cases.some((c) => c.invoiceText.includes(no) || c.corrects?.invoiceNo === no))
+    .filter((no) => !have.has(compact(no)))
     .map((no) => {
       const rows = purchases.filter((p) => p.invoiceNo === no);
       return {

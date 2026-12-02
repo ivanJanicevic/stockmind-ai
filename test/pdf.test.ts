@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
-import { pdfText } from '../src/pdf.js';
-import { squash } from '../src/parsing.js';
+import { pdfText } from '../packages/domain/src/pdf.js';
+import { squash } from '../packages/domain/src/parsing.js';
 
 const DATA = new URL('../data/', import.meta.url);
 const pdfs = (dir: string) => readdirSync(new URL(`${dir}/`, DATA)).filter((f) => f.endsWith('.pdf'));

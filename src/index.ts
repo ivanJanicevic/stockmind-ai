@@ -15,22 +15,28 @@ import { HOSTED_NETWORK, readInviteLink } from '@jigjoy/mozaik-network/invite-li
 import { NetworkClient } from '@jigjoy/mozaik-network/network-client';
 
 import { loadConfig, parseApprovals, parseCorrections, type Config } from './config.js';
-import { DATA_DIR, FILES, loadDataset, loadPlanningParams, readText } from './data/load.js';
-import { periodResult, priceChanges, round2, stockCheck, unitMargins, weeklyTrend } from './analytics.js';
+import { DATA_DIR, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf, readText } from './data/load.js';
 import {
+  FILES,
+  MATCH_DEFAULTS,
+  periodResult,
+  priceChanges,
+  round2,
+  stockCheck,
+  unitMargins,
+  weeklyTrend,
   blockingFailures,
   decide,
   findSupplier,
-  loadCases,
-  loadMaster,
   matchInvoice,
   missingDocuments,
   type ApCase,
   type Decision,
+  type Policy,
   type Revision,
-} from './ap.js';
-import { parseInvoice, parseNote, verifyNote } from './documents.js';
-import {
+  parseInvoice,
+  parseNote,
+  verifyNote,
   buildLots,
   buildRecommendationsCsv,
   buildSalesCsv,
@@ -42,16 +48,27 @@ import {
   replenishment,
   salesByPeriod,
   type NoteLot,
-} from './planning.js';
-import { allowedFigures, parseFindings, parseReview, type Rejected, type Review } from './findings.js';
-import { parseVerification, unsourcedFigures } from './parsing.js';
+  allowedFigures,
+  parseFindings,
+  parseReview,
+  type Rejected,
+  type Review,
+  parseVerification,
+  unsourcedFigures,
+  buildPaymentCsv,
+  type PaymentOrder,
+  buildReport,
+  DISCLAIMER,
+  rsd,
+  type AnalystResult,
+  type PlanningSection,
+  type TimelineEntry,
+  pdfText,
+} from '../packages/domain/src/index.js';
 import { WhenAnyAnswer, WhenInferenceCompleted, answerText } from './events.js';
-import { buildPaymentCsv, type PaymentOrder } from './payments.js';
-import { buildReport, DISCLAIMER, rsd, type AnalystResult, type PlanningSection, type TimelineEntry } from './report.js';
 import { pageHtml, startDashboard } from './dashboard.js';
-import { pdfText } from './pdf.js';
 import {
-  CLAIMS_WRITER,
+  claimsWriter,
   CLAIM_OUTPUT,
   FINDINGS_OUTPUT_FORMAT,
   INVOICE_CLERK,
@@ -72,6 +89,8 @@ import {
 } from './agents.js';
 
 const OUT_DIR = 'out';
+// The café this prototype runs for (synthetic): heads the report, signs claims.
+const CAFE_NAME = 'Kafe „Plava Šolja“';
 const startedAt = Date.now();
 const elapsed = () => Date.now() - startedAt;
 const tokens = { input: 0, output: 0 };
@@ -96,6 +115,7 @@ const config: Config = (() => {
 // invoice above the agent's limit. It cannot release a held invoice.
 // The dashboard can add approvals while it's open (same rule, see approveInvoice).
 const approved = new Set(parseApprovals(process.argv.slice(2)));
+const policy: Policy = { approvalLimitRsd: config.approvalLimitRsd, ...MATCH_DEFAULTS };
 const approvalNotes = new Map<string, string>([...approved].map((id) => [id, 'command line (--approve)']));
 // `npm run demo` (--dashboard): live page on DASHBOARD_PORT (default 3000).
 const dashboardWanted = process.argv.includes('--dashboard');
@@ -227,7 +247,7 @@ for (const c of state.cases) {
   clerks.set(c.id, {
     invoice: register(`Invoice Clerk ${c.id}`, 'invoice', INVOICE_CLERK, { caseId: c.id }),
     note: register(`Receiving Clerk ${c.id}`, 'note', RECEIVING_CLERK, { caseId: c.id }),
-    claims: register(`Claims Writer ${c.id}`, 'claims', CLAIMS_WRITER, { caseId: c.id }),
+    claims: register(`Claims Writer ${c.id}`, 'claims', claimsWriter(CAFE_NAME), { caseId: c.id }),
   });
 }
 const reviewer = register('Reviewer', 'reviewer', REVIEWER);
@@ -393,7 +413,7 @@ function startPlanner(): void {
 // A hold starts the Claims Writer for that invoice.
 function completePair(c: ApCase): void {
   if (!invoiceIn.has(c.id) || !noteIn.has(c.id)) return;
-  if (c.invoice && c.note) c.checks = matchInvoice(c, ds.purchases, master);
+  if (c.invoice && c.note) c.checks = matchInvoice({ ...matchInputOf(c, ds.purchases, master), policy });
   const supplier = c.invoice && findSupplier(master, c.invoice.supplierPib.value);
   // If our own clerks' reading can't be verified, a person re-checks the
   // documents; the supplier only gets a claim for real discrepancies.
@@ -450,7 +470,7 @@ function reviewItems(): Map<string, unknown> {
       id,
       supplier: c.invoice.supplierName.value,
       totalAmount: c.invoice.totalAmount.value,
-      decision: decide(c, config.approvalLimitRsd, approved),
+      decision: decide(c, policy, [...approved]),
       failedChecks: facts(c),
     });
   }
@@ -474,7 +494,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
   if (!c) return { ok: false, message: `unknown case ${caseId}` };
   const no = c.invoice?.invoiceNumber.value ?? c.history.at(-1)?.invoiceNo ?? c.invoiceFile;
   if (!c.done || !invoiceIn.has(c.id) || !noteIn.has(c.id)) return { ok: false, message: `${no} is still being checked; try again when it is done` };
-  const decision = decide(c, config.approvalLimitRsd, approved);
+  const decision = decide(c, policy, [...approved]);
   const state_ = { ready: 'ready for payment', approved: 'approved', needs_approval: 'waiting for approval', held: 'held' }[decision];
   if (decision !== 'held') return { ok: false, message: `${no} is ${state_}; only a held invoice can be replaced by a corrected one` };
   // Needs the delivery note and the original invoice's number and supplier (from its reading, or kept from it).
@@ -512,7 +532,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
   invoiceIn.delete(c.id);
 
   const invoice = register(`Invoice Clerk ${c.id} · v${version}`, 'invoice', INVOICE_CLERK, { caseId: c.id, recheck: true });
-  const claims = register(`Claims Writer ${c.id} · v${version}`, 'claims', CLAIMS_WRITER, { caseId: c.id, recheck: true });
+  const claims = register(`Claims Writer ${c.id} · v${version}`, 'claims', claimsWriter(CAFE_NAME), { caseId: c.id, recheck: true });
   clerks.set(c.id, { ...clerks.get(c.id)!, invoice, claims });
   console.log(`${stamp()} [correction] ${fileName} received for ${c.corrects.invoiceNo} (v${version})`);
   run(invoice, documentMessage(c.invoicePdf, text), INVOICE_OUTPUT);
@@ -529,7 +549,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
 function afterCase(c: ApCase, info: AgentInfo): void {
   if (!c.done) return;
   const file = corrections.get(c.id);
-  if (file && c.version === 1 && decide(c, config.approvalLimitRsd, approved) === 'held') {
+  if (file && c.version === 1 && decide(c, policy, [...approved]) === 'held') {
     corrections.delete(c.id);
     const result = submitCorrection(c.id, readFileSync(file), file.split('/').pop()!);
     if (!result.ok) console.warn(`[correction] ${result.message}`);
@@ -754,7 +774,7 @@ function snapshot(): unknown {
     timeline: [...state.timeline.values()],
     cases: state.cases.map((c) => {
       const read = invoiceIn.has(c.id) && noteIn.has(c.id);
-      const status = !read ? 'reading' : (final?.decisions.get(c.id) ?? decide(c, config.approvalLimitRsd, approved));
+      const status = !read ? 'reading' : (final?.decisions.get(c.id) ?? decide(c, policy, [...approved]));
       const inv = c.invoice;
       const no = inv?.invoiceNumber.value ?? null;
       return {
@@ -877,7 +897,7 @@ function approveInvoice(invoiceNo: string): { ok: boolean; message: string } {
   const no = invoiceNo.trim().toUpperCase();
   const c = state.cases.find((x) => x.invoice?.invoiceNumber.value.toUpperCase() === no);
   if (!c?.invoice) return { ok: false, message: `${invoiceNo}: unknown invoice` };
-  const current = decide(c, config.approvalLimitRsd, approved);
+  const current = decide(c, policy, [...approved]);
   if (current === 'approved') return { ok: true, message: `${no} was already approved` };
   if (current === 'held') return { ok: false, message: `${no} is held (${[...c.errors, ...blockingFailures(c).map((x) => x.name)].join(', ')}); a held invoice can't be approved` };
   if (current === 'ready') return { ok: false, message: `${no} is within the agent limit; no approval needed` };
@@ -901,7 +921,7 @@ function finishIfDone(): void {
 // Decisions, payment draft, recommendations and report. Called at the end of
 // the run, and again when an approval is given in the dashboard.
 function writeOutputs() {
-  const decisions = new Map<string, Decision>(state.cases.map((c) => [c.id, decide(c, config.approvalLimitRsd, approved)]));
+  const decisions = new Map<string, Decision>(state.cases.map((c) => [c.id, decide(c, policy, [...approved])]));
   const orders: PaymentOrder[] = state.cases
     .filter((c) => ['ready', 'approved'].includes(decisions.get(c.id)!))
     .map((c) => {
@@ -936,11 +956,12 @@ function writeOutputs() {
   writeFileSync(
     reportFile,
     buildReport({
+      company: CAFE_NAME,
       cases: state.cases,
       decisions,
       limitRsd: config.approvalLimitRsd,
       approvalsGiven: [...approved].map((id) => `${id} (${approvalNotes.get(id) ?? 'approved'})`),
-      missing: missingDocuments(ds.purchases, state.cases),
+      missing: missingDocuments(ds.purchases, state.cases.flatMap((c) => [c.invoice?.invoiceNumber.value ?? '', c.corrects?.invoiceNo ?? ''].filter(Boolean))),
       analyses: state.analyses,
       ...(state.review ? { review: state.review } : {}),
       ...(state.reviewNote ? { reviewNote: state.reviewNote } : {}),

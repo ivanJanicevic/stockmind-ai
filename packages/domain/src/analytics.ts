@@ -2,7 +2,7 @@
 // interpret these rows; every figure they may mention comes from here, and
 // every row lists the source lines it was computed from.
 
-import { FILES, ref, type Dataset, type Material, type Purchase } from './data/load.js';
+import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 const dayMs = 86_400_000;

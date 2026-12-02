@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit && npm run typecheck --workspaces --if-present",
     "test": "tsx --test test/*.test.ts && npm test --workspaces --if-present",
     "build": "tsc && npm run build --workspaces --if-present",
-    "start": "node dist/index.js"
+    "start": "node dist/src/index.js"
   },
   "keywords": [],
   "author": "",

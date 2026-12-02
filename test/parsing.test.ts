@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { amountsIn, dateInQuote, extractJson, parseVerification, quoteInSource, unsourcedFigures } from '../src/parsing.js';
+import { amountsIn, dateInQuote, extractJson, parseVerification, quoteInSource, unsourcedFigures } from '../packages/domain/src/parsing.js';
 import { readDoc } from './ideal.js';
 
 const invoice04 = readDoc('faktura-04-sokovi.txt');

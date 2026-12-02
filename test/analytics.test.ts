@@ -9,7 +9,7 @@ import {
   stockCheck,
   unitMargins,
   weeklyTrend,
-} from '../src/analytics.js';
+} from '../packages/domain/src/analytics.js';
 
 // These run on the committed dataset: they prove every headline figure in the
 // report is computed from data/, not written by a model.

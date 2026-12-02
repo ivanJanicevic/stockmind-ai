@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildPaymentCsv } from '../src/payments.js';
+import { buildPaymentCsv } from '../packages/domain/src/payments.js';
 
 test('payment draft is a marked, semicolon CSV with RSD amounts', () => {
   const csv = buildPaymentCsv([

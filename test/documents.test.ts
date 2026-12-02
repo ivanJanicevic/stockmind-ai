@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
-import { numbersIn, parseInvoice, parseNote, verifyInvoice, verifyNote } from '../src/documents.js';
+import { numbersIn, parseInvoice, parseNote, verifyInvoice, verifyNote } from '../packages/domain/src/documents.js';
 import { idealInvoice, idealNote, readDoc } from './ideal.js';
 
 const files = readdirSync(new URL('../data/text/', import.meta.url));

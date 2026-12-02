@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
-import { loadDataset, type Dataset, type Purchase, type Sale } from '../src/data/load.js';
+import { loadDataset } from '../src/data/load.js';
+import type { Dataset, Purchase, Sale } from '../packages/domain/src/dataset.js';
 import {
   buildLots,
   buildRecommendationsCsv,
@@ -15,7 +16,7 @@ import {
   salesByPeriod,
   type NoteLot,
   type PlanningParams,
-} from '../src/planning.js';
+} from '../packages/domain/src/planning.js';
 import { idealNote, readDoc } from './ideal.js';
 
 const ds = loadDataset();

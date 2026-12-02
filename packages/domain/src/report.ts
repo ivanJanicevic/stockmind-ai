@@ -57,6 +57,7 @@ export interface TimelineEntry {
 }
 
 export interface ReportInput {
+  company: string; // the café or company the report is for
   cases: ApCase[];
   decisions: ReadonlyMap<string, Decision>;
   limitRsd: number;
@@ -76,7 +77,7 @@ const invoiceNo = (c: ApCase) => c.invoice?.invoiceNumber.value ?? c.invoiceFile
 
 export function buildReport(r: ReportInput): string {
   const out: string[] = [
-    '# Café finance desk — Kafe „Plava Šolja“',
+    `# Café finance desk — ${r.company}`,
     '',
     `> ${DISCLAIMER}`,
     '',

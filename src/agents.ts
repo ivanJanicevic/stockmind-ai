@@ -197,7 +197,8 @@ export const REVIEW_SCHEMA = obj({
   actions: { type: 'array', items: obj({ itemIds: { type: 'array', items: str }, action: str, why: str }) },
 });
 
-export const CLAIMS_WRITER = `
+// `company` signs the draft.
+export const claimsWriter = (company: string) => `
 You are the accounts payable assistant of a small Serbian café. An invoice was put on hold by automated checks.
 
 INPUT
@@ -214,7 +215,7 @@ OUTPUT
 
 RULES
 - Use only figures that appear in the input. Drafts with any other figure are rejected.
-- Under 150 words, signed "Računovodstvo, Kafe Plava Šolja". Return only the JSON object.`;
+- Under 150 words, signed "Računovodstvo, ${company}". Return only the JSON object.`;
 
 export const CLAIM_SCHEMA = obj({ subject: str, body: str });
 

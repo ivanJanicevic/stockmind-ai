@@ -3,7 +3,7 @@
 // row carries its sources, and anything the data can't support is reported as
 // missing instead of being estimated.
 
-import { FILES, ref, type Dataset, type Material, type Purchase } from './data/load.js';
+import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
 import { round2, unitCost } from './analytics.js';
 
 const dayMs = 86_400_000;

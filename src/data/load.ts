@@ -1,23 +1,28 @@
-// Loads the café dataset in data/ (synthetic, RSD). Every row keeps the line
-// number of its source file so any number the app reports can be traced back.
+// Fixture loader: reads the café dataset in data/ (synthetic, RSD) into the
+// plain inputs of the domain package. Every row keeps the line number of its
+// source file so any number the app reports can be traced back.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Works from src/data/ (tsx) and dist/data/ (compiled) alike.
-export const DATA_DIR = fileURLToPath(new URL('../../data/', import.meta.url));
+import {
+  FILES,
+  findSupplier,
+  registerLines,
+  type ApCase,
+  type Component,
+  type Cost,
+  type Dataset,
+  type Master,
+  type MatchInput,
+  type Material,
+  type Product,
+  type Purchase,
+  type Sale,
+} from '../../packages/domain/src/index.js';
 
-export const FILES = {
-  sales: 'promet_2026-11-26_do_2026-12-25.csv',
-  purchases: 'nabavne_cene.csv',
-  costs: 'troskovi.csv',
-  products: 'artikli.json',
-  recipes: 'normativi.json',
-  suppliers: 'dobavljaci.json',
-  planning: 'planiranje.json', // synthetic planning parameters (optional)
-} as const;
-
-export const ref = (file: string, line: number) => `${file}:${line}`;
+// Works from src/data/ (tsx) and dist/src/data/ (compiled) alike.
+export const DATA_DIR = fileURLToPath(new URL(import.meta.url.includes('/dist/src/') ? '../../../data/' : '../../data/', import.meta.url));
 
 export function readText(file: string): string {
   return readFileSync(DATA_DIR + file, 'utf8');
@@ -38,75 +43,6 @@ export function readCsv(file: string): { line: number; cells: Record<string, str
 
 // Serbian number format: "1.428,00" or "2450,00".
 export const parseRsd = (s: string) => Number(s.trim().replace(/\./g, '').replace(',', '.'));
-
-export interface Sale {
-  line: number;
-  date: string;
-  time: string;
-  receipt: string;
-  refund: boolean;
-  code: number;
-  name: string;
-  qty: number;
-  unitPrice: number;
-  amount: number; // incl. VAT
-  vatRate: number;
-}
-
-export interface Purchase {
-  line: number;
-  date: string;
-  supplier: string;
-  invoiceNo: string;
-  noteNo: string;
-  supplierCode: string;
-  name: string;
-  unit: string;
-  qty: number;
-  price: number; // excl. VAT
-  vatRate: number;
-  totalInclVat: number;
-}
-
-export interface Cost {
-  line: number;
-  month: string; // YYYY-MM
-  category: string;
-  net: number; // excl. VAT
-}
-
-export interface Product {
-  code: number;
-  name: string;
-  price: number; // incl. VAT
-  vatRate: number;
-  group: string;
-  noteName: string | null;
-}
-
-// Something the café buys and uses up: a raw material (beans, milk) or a
-// bottled item sold 1:1. `factor` = recipe units per purchased unit.
-export interface Material {
-  key: string;
-  noteName: string;
-  unit: string;
-  factor: number;
-  supplierCodes: string[];
-}
-
-export interface Component {
-  material: string;
-  qty: number;
-}
-
-export interface Dataset {
-  sales: Sale[];
-  purchases: Purchase[];
-  costs: Cost[];
-  products: Product[];
-  materials: Map<string, Material>;
-  recipes: Map<number, Component[]>;
-}
 
 export function loadSales(): Sale[] {
   return readCsv(FILES.sales).map(({ line, cells: c }) => ({
@@ -223,4 +159,45 @@ export function loadPlanningParams(): { synthetic: boolean; leadTimeDays: Record
 export function loadDataset(): Dataset {
   const purchases = loadPurchases();
   return { sales: loadSales(), purchases, costs: loadCosts(), products: loadProducts(), ...loadRecipes(purchases) };
+}
+
+export const loadMaster = (): Master => JSON.parse(readText(FILES.suppliers)) as Master;
+
+// Pairs faktura-NN-x.txt with otpremnica-NN-x.txt.
+export function loadCases(files: string[]): ApCase[] {
+  return files
+    .filter((f) => f.startsWith('faktura-'))
+    .sort()
+    .map((invoiceFile) => {
+      const noteFile = invoiceFile.replace(/^faktura-/, 'otpremnica-');
+      return {
+        id: /faktura-(\d+)/.exec(invoiceFile)![1]!,
+        invoiceFile,
+        noteFile,
+        invoicePdf: `data/fakture/${invoiceFile.replace(/\.txt$/, '.pdf')}`,
+        invoiceRef: `text/${invoiceFile}`,
+        version: 1,
+        history: [],
+        invoiceText: readText(`text/${invoiceFile}`),
+        noteText: readText(`text/${noteFile}`),
+        checks: [],
+        errors: [],
+        done: false,
+      };
+    });
+}
+
+// The three-way match inputs of a case whose invoice and delivery note were
+// read: agreed lines from the purchase register (a corrected invoice uses the
+// original's), the supplier from the master by the invoice's PIB.
+export function matchInputOf(c: ApCase, purchases: Purchase[], master: Master): Omit<MatchInput, 'policy'> {
+  const invoice = c.invoice!;
+  const registerNo = c.corrects?.invoiceNo ?? invoice.invoiceNumber.value;
+  return {
+    invoice: { doc: invoice, text: c.invoiceText, ref: c.invoiceRef, registerNo },
+    receipt: { doc: c.note!, text: c.noteText, ref: `text/${c.noteFile}` },
+    priceLines: registerLines(purchases, registerNo),
+    supplier: findSupplier(master, invoice.supplierPib.value),
+    payer: master.platilac,
+  };
 }

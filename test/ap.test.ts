@@ -2,14 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
-import { loadPurchases } from '../src/data/load.js';
-import { blockingFailures, decide, loadCases, loadMaster, matchInvoice, missingDocuments, type ApCase } from '../src/ap.js';
+import { loadCases, loadMaster, loadPurchases, matchInputOf } from '../src/data/load.js';
+import { blockingFailures, decide, MATCH_DEFAULTS, matchInvoice, missingDocuments, type ApCase, type Policy } from '../packages/domain/src/ap.js';
 import { idealInvoice, idealNote } from './ideal.js';
-import { pdfText } from '../src/pdf.js';
+import { pdfText } from '../packages/domain/src/pdf.js';
 
 const purchases = loadPurchases();
 const master = loadMaster();
-const LIMIT = 50_000;
+const POLICY: Policy = { approvalLimitRsd: 50_000, ...MATCH_DEFAULTS };
+const match = (c: ApCase) => matchInvoice({ ...matchInputOf(c, purchases, master), policy: POLICY });
 
 // What the runtime does once both clerks answered correctly.
 function runDesk(): Map<string, ApCase> {
@@ -17,7 +18,7 @@ function runDesk(): Map<string, ApCase> {
   for (const c of cases) {
     c.invoice = idealInvoice(c.invoiceText);
     c.note = idealNote(c.noteText);
-    c.checks = matchInvoice(c, purchases, master);
+    c.checks = match(c);
     c.done = true;
   }
   return new Map(cases.map((c) => [c.invoice!.invoiceNumber.value, c]));
@@ -45,7 +46,7 @@ test('short expiry is a warning, not a hold', () => {
 
 test('payment decisions and human approval', () => {
   const desk = runDesk();
-  const decisions = Object.fromEntries([...desk].map(([no, c]) => [no, decide(c, LIMIT)]));
+  const decisions = Object.fromEntries([...desk].map(([no, c]) => [no, decide(c, POLICY)]));
   assert.deepEqual(decisions, {
     'F-ZP-2026-01184': 'needs_approval',
     'F-MD-2026-55271': 'held',
@@ -55,30 +56,30 @@ test('payment decisions and human approval', () => {
     'F-OPT-2026-0988': 'held',
     'F-HS-2026-0412': 'held',
   });
-  const approved = new Set(['F-ZP-2026-01184', 'F-ZP-2026-01197']);
-  assert.equal(decide(desk.get('F-ZP-2026-01184')!, LIMIT, approved), 'approved');
-  assert.equal(decide(desk.get('F-ZP-2026-01197')!, LIMIT, approved), 'held'); // approval can't override a hold
+  const approvals = ['F-ZP-2026-01184', 'F-ZP-2026-01197'];
+  assert.equal(decide(desk.get('F-ZP-2026-01184')!, POLICY, approvals), 'approved');
+  assert.equal(decide(desk.get('F-ZP-2026-01197')!, POLICY, approvals), 'held'); // approval can't override a hold
 });
 
 test('a wrong bank account or unknown supplier holds the invoice', () => {
   const c = runDesk().get('F-MD-2026-55302')!;
   c.invoice = { ...c.invoice!, supplierAccount: { value: '000-0000000000099-00', quote: 'Tekući račun: 000-0000000000003-00' } };
-  assert.ok(failed({ ...c, checks: matchInvoice(c, purchases, master) }).some(([name]) => name === 'bank_account'));
+  assert.ok(failed({ ...c, checks: match(c) }).some(([name]) => name === 'bank_account'));
 });
 
 test('review fixes: wrong delivery date or due date holds the invoice', () => {
   const c = runDesk().get('F-MD-2026-55271')!;
   c.note = { ...c.note!, deliveryDate: { value: '2026-11-20', quote: '20.11.2026' } };
-  assert.ok(failed({ ...c, checks: matchInvoice(c, purchases, master) }).some(([name]) => name === 'delivery_date'));
+  assert.ok(failed({ ...c, checks: match(c) }).some(([name]) => name === 'delivery_date'));
   const d = runDesk().get('F-MD-2026-55302')!;
   d.invoice = { ...d.invoice!, dueDate: { value: '2026-11-01', quote: '01.11.2026' } };
-  assert.ok(failed({ ...d, checks: matchInvoice(d, purchases, master) }).some(([name]) => name === 'due_date'));
+  assert.ok(failed({ ...d, checks: match(d) }).some(([name]) => name === 'due_date'));
 });
 
 test('register invoices without a document are reported, not paid', () => {
   const cases = [...runDesk().values()];
   assert.deepEqual(
-    missingDocuments(purchases, cases).map((m) => [m.invoiceNo, m.totalInclVat]),
+    missingDocuments(purchases, cases.map((c) => c.invoice!.invoiceNumber.value)).map((m) => [m.invoiceNo, m.totalInclVat]),
     [['R-47/2026', 8668], ['F-ZP-2026-01262', 44040], ['F-MD-2026-55390', 15523.2]]
   );
 });
@@ -89,7 +90,7 @@ function corrected(pdfText: string): ApCase {
   c.history = [{ version: 1, invoiceNo: 'F-OPT-2026-0988', supplier: c.invoice!.supplierName.value, invoicePdf: c.invoicePdf, decision: 'held', problems: [], atStakeRsd: 2016 }];
   c.corrects = { invoiceNo: 'F-OPT-2026-0988', pib: c.invoice!.supplierPib.value };
   Object.assign(c, { version: 2, invoiceText: pdfText, invoiceRef: 'uploads/07-v2.txt', invoice: idealInvoice(pdfText) });
-  c.checks = matchInvoice(c, purchases, master);
+  c.checks = match(c);
   return c;
 }
 const correctedText = () => pdfText(readFileSync(new URL('../data/korekcije/faktura-07-sokovi-dopuna-korekcija.pdf', import.meta.url)));
@@ -97,7 +98,7 @@ const correctedText = () => pdfText(readFileSync(new URL('../data/korekcije/fakt
 test('a corrected invoice is matched against the same delivery note and the original agreed prices', () => {
   const c = corrected(correctedText());
   assert.deepEqual(failed(c), []);
-  assert.equal(decide(c, LIMIT), 'ready');
+  assert.equal(decide(c, POLICY), 'ready');
   assert.match(c.checks.find((x) => x.name === 'in_purchase_register')!.detail, /agreed lines for F-OPT-2026-0988/);
 });
 
@@ -106,5 +107,5 @@ test('a "correction" that is the original again stays held; one that does not na
   assert.deepEqual(failed(corrected(original)).map(([name]) => name), ['quantity OPT-SP-025']);
   const unnamed = corrected(correctedText().replace(/^Korigovani račun.*\n/m, ''));
   assert.deepEqual(failed(unnamed), []);
-  assert.equal(decide(unnamed, LIMIT), 'ready');
+  assert.equal(decide(unnamed, POLICY), 'ready');
 });

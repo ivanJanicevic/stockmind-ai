@@ -4,7 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 
-import type { InvoiceDoc, NoteDoc } from '../src/documents.js';
+import type { InvoiceDoc, NoteDoc } from '../packages/domain/src/documents.js';
 
 const num = (s: string) => Number(s.replace(/\./g, '').replace(',', '.'));
 const iso = (d: string) => d.split('.').reverse().join('-');
