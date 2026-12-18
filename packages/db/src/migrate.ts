@@ -12,7 +12,9 @@ import { Migrator, type Kysely, type MigrationResultSet } from 'kysely';
 import { migrations } from '../migrations/index.js';
 import { adminUrl, createDb } from './client.js';
 
-export const migrator = (db: Kysely<any>) => new Migrator({ db, provider: { getMigrations: async () => migrations } });
+// allowUnorderedMigrations: parallel branches add timestamp-named migrations
+// (migrations/index.ts), which may sort before one already applied.
+export const migrator = (db: Kysely<any>) => new Migrator({ db, provider: { getMigrations: async () => migrations }, allowUnorderedMigrations: true });
 
 function report({ error, results }: MigrationResultSet): void {
   for (const r of results ?? []) console.log(`${r.status === 'Success' ? 'ok' : r.status.toLowerCase()}  ${r.direction.toLowerCase()}  ${r.migrationName}`);
