@@ -33,7 +33,8 @@ Last updated: 2026-12-18
 | [E01-T6](epics/E01-domain-extraction.md#e01-t6--remove-sorted-input-and-single-location-assumptions) Order and location | implemented | `roadmap/E01-T6-order-location` | `e1eedbe` | T2 | Functions sort their own input; `locationId` on sales and lots; the Belgrade business day is in `dates.ts` with a per-location cut-off. |
 | [E02-T1](epics/E02-agent-runtime.md#e02-t1--agentruntime-interface-and-task-registry) `AgentRuntime` interface | implemented | `roadmap/E02-T1-agent-runtime` | `462e8d6` | T2 | Interface only, with one module per task in `packages/agents`. `parse(raw, input)` also takes the input, a change from the brief. |
 
-**Merge note:** T3, T4 and T6 all edit `ap.ts`, `analytics.ts` and `planning.ts`. Suggested merge order: T1 → T2 → T5 → T3 → T6 → T4 → E02-T1.
+| E01 integration | implemented | `roadmap/E01-integration` | `55df73c` | T5 | All E01 task branches and E02-T1 merged, in the order T5 → T3 (`7d3625c`) → T6 (`bc2f348`) → T4 (`30d39da`) → E02-T1 (`55df73c`). `moneyJson` now also prints sources through `formatRef`, so one function builds every JSON payload (agent messages, the figure guard, the dashboard). Not yet checked with tests or a typecheck. |
+| E03 step 0: rows carry their own `SourceRef` | in progress | `roadmap/E03-step0-row-sources` | | integration | See [plans/E03-plan.md](plans/E03-plan.md). |
 
 ## Decisions taken
 
@@ -45,7 +46,6 @@ Last updated: 2026-12-18
 
 ## Next up
 
-- **`roadmap/E01-integration`:** the task branches merged into one branch (in progress).
 - **E03:** the plan is in [plans/E03-plan.md](plans/E03-plan.md). It needs decisions D1–D10 (including [ADR 002](decisions/002-pg-boss.md) and [ADR 007](decisions/007-migrations.md)), a working `npm install`, and step 0 (a small E01 follow-up so rows carry their own `SourceRef`).
 
 Everything else is blocked on [open questions](open-questions.md), pilot samples ([E14-T2](epics/E14-pilot-program.md)) or E03.
