@@ -5,7 +5,7 @@
 import { chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
 import { addDays, daysBetween } from './dates.js';
 import { Decimal, minor, netOf, round2, sumMinor, toDecimal, toMinor, toRsdNumber, type Minor } from './money.js';
-import { uniqueRefs, type SourceRef } from './sources.js';
+import { spanRef, uniqueRefs, type SourceRef } from './sources.js';
 
 const daysInclusive = (from: string, to: string) => daysBetween(from, to) + 1;
 
@@ -30,7 +30,7 @@ export function unitCost(ds: Dataset, code: number, date: string): { cost: Decim
       continue;
     }
     cost = cost.plus(new Decimal(part.qty).times(row.price).dividedBy(m.factor));
-    sources.push(ref(FILES.purchases, row.line));
+    sources.push(row.source);
   }
   return { cost, sources, missing };
 }
@@ -53,7 +53,7 @@ export interface StockRow {
 // with company-wide deliveries (the purchase register carries no location).
 export function stockCheck(ds: Dataset): StockRow[] {
   const used = new Map<string, number>();
-  const firstOversell = new Map<string, StockRow['firstOversell']>();
+  const firstOversell = new Map<string, { row: NonNullable<StockRow['firstOversell']>; source: SourceRef }>();
   const deliveredBy = (m: Material, date: string) =>
     ds.purchases.filter((p) => matches(m, p) && p.date <= date).reduce((sum, p) => sum + p.qty.toNumber() * m.factor, 0);
 
@@ -65,7 +65,7 @@ export function stockCheck(ds: Dataset): StockRow[] {
       if (!m || firstOversell.has(part.material)) continue;
       const delivered = deliveredBy(m, sale.businessDay);
       if (total > delivered + 1e-9) {
-        firstOversell.set(part.material, { line: sale.line, receipt: sale.receipt, date: sale.date, time: sale.time, used: round2(total), delivered: round2(delivered) });
+        firstOversell.set(part.material, { row: { line: sale.line, receipt: sale.receipt, date: sale.date, time: sale.time, used: round2(total), delivered: round2(delivered) }, source: sale.source });
       }
     }
   }
@@ -84,8 +84,8 @@ export function stockCheck(ds: Dataset): StockRow[] {
       used: round2(usedQty),
       remaining: round2(delivered - usedQty),
       oversold: first !== undefined,
-      ...(first ? { firstOversell: first } : {}),
-      sources: [...deliveries.map((p) => ref(FILES.purchases, p.line)), ...(first ? [ref(FILES.sales, first.line)] : [])],
+      ...(first ? { firstOversell: first.row } : {}),
+      sources: [...deliveries.map((p) => p.source), ...(first ? [first.source] : [])],
     };
   });
 }
@@ -130,7 +130,7 @@ export function weeklyTrend(ds: Dataset): TrendRow[] {
       priceUnchanged,
       flagged: first >= 20 && changePct !== null && changePct <= -50 && priceUnchanged,
       // No sales: the zero comes from the whole POS export.
-      sources: [rows.length ? ref(FILES.sales, `${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows, code ${p.code})`) : ref(FILES.sales)],
+      sources: rows.length ? spanRef(rows, `code ${p.code}`) : [ref(FILES.sales)],
     };
   });
 }
@@ -166,7 +166,7 @@ export function priceChanges(ds: Dataset): PriceChangeRow[] {
             from: before.price,
             to: after.price,
             changePct: round2(after.price.minus(before.price).dividedBy(before.price).times(100)),
-            sources: [ref(FILES.purchases, before.line), ref(FILES.purchases, after.line)],
+            sources: [before.source, after.source],
           });
           break;
         }
@@ -285,8 +285,8 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
       monthlyResult: toMinor(grossMargin.dividedBy(days).times(30).minus(toDecimal(fixedCosts))),
       formula: `(${toRsdNumber(toMinor(grossMargin))} / ${days}) × 30 − ${toRsdNumber(fixedCosts)}`,
       sources: [
-        ref(FILES.sales, `${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows)`),
-        ...monthCosts.map((c) => ref(FILES.costs, c.line)),
+        ...spanRef(rows),
+        ...monthCosts.map((c) => c.source),
       ],
     };
   });
@@ -304,7 +304,7 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
         before: sum(b),
         after: sum(a),
         delta: minor(sum(a) - sum(b)),
-        sources: [...b, ...a].map((c) => ref(FILES.costs, c.line)),
+        sources: [...b, ...a].map((c) => c.source),
       };
     })
     .filter((c) => c.delta !== 0n);

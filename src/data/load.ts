@@ -12,6 +12,7 @@ import {
   findSupplier,
   parseRsd,
   parseSrDecimal,
+  ref,
   registerLines,
   textRef,
   type ApCase,
@@ -57,6 +58,7 @@ export const DEFAULT_LOCATION: Location = { id: 'main', dayCutoff: '00:00' };
 export function loadSales(location = DEFAULT_LOCATION): Sale[] {
   return readCsv(FILES.sales).map(({ line, cells: c }) => ({
     line,
+    source: ref(FILES.sales, line),
     locationId: location.id,
     date: c.datum!,
     time: c.vreme!,
@@ -69,12 +71,21 @@ export function loadSales(location = DEFAULT_LOCATION): Sale[] {
     unitPrice: parseSrDecimal(c.jed_cena!),
     amount: parseRsd(c.iznos!),
     vatRate: Number(c.pdv_stopa),
+    paymentMethod: paymentMethod(c.nacin_placanja!, line),
   }));
+}
+
+// The POS export prints "Kartica" (card) or "Gotovina" (cash).
+function paymentMethod(printed: string, line: number): Sale['paymentMethod'] {
+  if (printed === 'Kartica') return 'card';
+  if (printed === 'Gotovina') return 'cash';
+  throw new Error(`${FILES.sales}:${line}: unknown nacin_placanja "${printed}"`);
 }
 
 export function loadPurchases(): Purchase[] {
   return readCsv(FILES.purchases).map(({ line, cells: c }) => ({
     line,
+    source: ref(FILES.purchases, line),
     date: c.datum!,
     supplier: c.dobavljac!,
     invoiceNo: c.broj_fakture!,
@@ -92,6 +103,7 @@ export function loadPurchases(): Purchase[] {
 export function loadCosts(): Cost[] {
   return readCsv(FILES.costs).map(({ line, cells: c }) => ({
     line,
+    source: ref(FILES.costs, line),
     month: c.mesec!,
     category: c.kategorija!,
     net: parseRsd(c.iznos_bez_pdv!),

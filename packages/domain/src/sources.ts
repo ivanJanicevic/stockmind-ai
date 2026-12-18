@@ -58,3 +58,28 @@ export function uniqueRefs(refs: SourceRef[]): SourceRef[] {
     return true;
   });
 }
+
+// One citation for many rows, built from the rows' own sources:
+// "promet_….csv:12..980 (55 rows, code 106)" = first and last row in the order
+// given (callers pass rows sorted), the row count and an optional note.
+// Rows from different tables or documents can't share a span, so there is one
+// span per table (same documentId and table), in order of first appearance.
+// Sources that aren't table rows (document lines, OCR boxes, edits) can't be
+// spanned either and are cited one by one, without repeats. No rows → [].
+export function spanRef(rows: readonly { source: SourceRef }[], note?: string): SourceRef[] {
+  const groups = new Map<string, SourceRef[]>();
+  for (const { source } of rows) {
+    const l = source.locator;
+    const key = l.kind === 'row' ? `row|${source.documentId ?? ''}|${l.table}` : `ref|${formatRef(source)}`;
+    const group = groups.get(key);
+    if (group) group.push(source);
+    else groups.set(key, [source]);
+  }
+  return [...groups.values()].map((refs): SourceRef => {
+    const first = refs[0]!;
+    const last = refs.at(-1)!;
+    if (first.locator.kind !== 'row' || last.locator.kind !== 'row') return first;
+    const id = `${first.locator.id}..${last.locator.id} (${refs.length} rows${note ? `, ${note}` : ''})`;
+    return { ...(first.documentId !== undefined ? { documentId: first.documentId } : {}), locator: { kind: 'row', table: first.locator.table, id } };
+  });
+}

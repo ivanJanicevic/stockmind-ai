@@ -5,10 +5,10 @@ import { readdirSync } from 'node:fs';
 import { DEFAULT_LOCATION, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf } from '../src/data/load.js';
 import { MATCH_DEFAULTS, matchInvoice, missingDocuments } from '../packages/domain/src/ap.js';
 import { periodResult, priceChanges, stockCheck, unitMargins, weeklyTrend } from '../packages/domain/src/analytics.js';
-import { FILES, ref, textRef } from '../packages/domain/src/dataset.js';
+import { chronological, FILES, ref, textRef } from '../packages/domain/src/dataset.js';
 import { parseFindings } from '../packages/domain/src/findings.js';
 import { buildLots, lotRisk, periodComparison, productProfit, promotionCandidates, replenishment, salesByPeriod, type NoteLot } from '../packages/domain/src/planning.js';
-import { formatRef, type SourceRef } from '../packages/domain/src/sources.js';
+import { formatRef, spanRef, type SourceRef } from '../packages/domain/src/sources.js';
 import { idealInvoice, idealNote } from './ideal.js';
 
 const ds = loadDataset();
@@ -19,6 +19,22 @@ test('formatRef prints the old source strings for the synthetic dataset', () => 
   assert.equal(formatRef(ref(FILES.sales, '2..1999 (55 rows)')), 'promet_2026-11-26_do_2026-12-25.csv:2..1999 (55 rows)');
   assert.equal(formatRef(textRef('text/faktura-04-optima.txt')), 'text/faktura-04-optima.txt');
   assert.equal(formatRef(textRef('text/otpremnica-03.txt', '1. MD-MB-1000 Mleko 12 kom')), 'text/otpremnica-03.txt: "1. MD-MB-1000 Mleko 12 kom"');
+});
+
+test('spanRef prints the row span analytics cited before rows carried sources', () => {
+  const karamel = chronological(ds.sales).filter((s) => s.code === 106);
+  const pinned = 'promet_2026-11-26_do_2026-12-25.csv:79..1839 (91 rows, code 106)';
+  assert.deepEqual(spanRef(karamel, 'code 106').map(formatRef), [pinned]);
+  assert.deepEqual(weeklyTrend(ds).find((r) => r.code === 106)!.sources.map(formatRef), [pinned]);
+  assert.deepEqual(spanRef([]), []);
+  // One span per table; non-row sources are cited one by one, without repeats.
+  const note = textRef('text/otpremnica-03.txt', 'x');
+  const mixed = [ds.sales[0]!, ds.costs[0]!, ds.sales[1]!, { source: note }, { source: note }];
+  assert.deepEqual(spanRef(mixed).map(formatRef), [
+    'promet_2026-11-26_do_2026-12-25.csv:2..3 (2 rows)',
+    'troskovi.csv:2..2 (1 rows)',
+    'text/otpremnica-03.txt: "x"',
+  ]);
 });
 
 // Every computed check and row must cite at least one source.

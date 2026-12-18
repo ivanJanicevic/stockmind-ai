@@ -36,6 +36,7 @@ export interface Location {
 
 export interface Sale {
   line: number;
+  source: SourceRef; // the row it was read from (fixture file line, later a database row)
   locationId: string;
   date: string; // Belgrade local date as printed on the receipt (ISO YYYY-MM-DD)
   time: string; // Belgrade local time, HH:MM:SS
@@ -48,10 +49,12 @@ export interface Sale {
   unitPrice: Decimal; // incl. VAT
   amount: Minor; // incl. VAT
   vatRate: number;
+  paymentMethod: 'card' | 'cash';
 }
 
 export interface Purchase {
   line: number;
+  source: SourceRef;
   date: string;
   supplier: string;
   invoiceNo: string;
@@ -67,6 +70,7 @@ export interface Purchase {
 
 export interface Cost {
   line: number;
+  source: SourceRef;
   month: string; // YYYY-MM
   category: string;
   net: Minor; // excl. VAT

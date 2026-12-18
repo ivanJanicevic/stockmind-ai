@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
 import { DEFAULT_LOCATION, loadDataset } from '../src/data/load.js';
-import { ref, textRef, type Dataset, type Purchase, type Sale } from '../packages/domain/src/dataset.js';
+import { FILES, ref, textRef, type Dataset, type Purchase, type Sale } from '../packages/domain/src/dataset.js';
 import {
   buildLots,
   buildRecommendationsCsv,
@@ -86,11 +86,11 @@ function tiny(opts: { lotQty: number; expiry: string; dailySales: number; days: 
   const start = '2026-12-01';
   const day = (i: number) => new Date(Date.parse(start) + i * 86_400_000).toISOString().slice(0, 10);
   const sales: Sale[] = Array.from({ length: opts.days }, (_, i) => ({
-    line: i + 2, locationId: main, date: day(i), time: '10:00:00', businessDay: day(i), receipt: `R${i}`, refund: false, code: 1, name: 'Sok', qty: new Decimal(opts.dailySales),
-    unitPrice: new Decimal(opts.price ?? 120), amount: toMinor(opts.dailySales * (opts.price ?? 120)), vatRate: 20,
+    line: i + 2, source: ref(FILES.sales, i + 2), locationId: main, date: day(i), time: '10:00:00', businessDay: day(i), receipt: `R${i}`, refund: false, code: 1, name: 'Sok', qty: new Decimal(opts.dailySales),
+    unitPrice: new Decimal(opts.price ?? 120), amount: toMinor(opts.dailySales * (opts.price ?? 120)), vatRate: 20, paymentMethod: 'card',
   })).filter((s) => s.qty.gt(0));
-  if (!sales.length) sales.push({ line: 2, locationId: main, date: day(opts.days - 1), time: '10:00:00', businessDay: day(opts.days - 1), receipt: 'R0', refund: false, code: 2, name: 'Other', qty: new Decimal(1), unitPrice: new Decimal(100), amount: toMinor(100), vatRate: 20 });
-  const purchases: Purchase[] = [{ line: 2, date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-1', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: new Decimal(opts.lotQty), price: new Decimal(opts.cost ?? 50), vatRate: 20, totalInclVat: toMinor(opts.lotQty * (opts.cost ?? 50) * 1.2) }];
+  if (!sales.length) sales.push({ line: 2, source: ref(FILES.sales, 2), locationId: main, date: day(opts.days - 1), time: '10:00:00', businessDay: day(opts.days - 1), receipt: 'R0', refund: false, code: 2, name: 'Other', qty: new Decimal(1), unitPrice: new Decimal(100), amount: toMinor(100), vatRate: 20, paymentMethod: 'card' });
+  const purchases: Purchase[] = [{ line: 2, source: ref(FILES.purchases, 2), date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-1', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: new Decimal(opts.lotQty), price: new Decimal(opts.cost ?? 50), vatRate: 20, totalInclVat: toMinor(opts.lotQty * (opts.cost ?? 50) * 1.2) }];
   const ds: Dataset = {
     sales,
     purchases,

@@ -10,7 +10,7 @@ import {
   unitMargins,
   weeklyTrend,
 } from '../packages/domain/src/analytics.js';
-import { toRsdNumber } from '../packages/domain/src/money.js';
+import { sumMinor, toRsdNumber } from '../packages/domain/src/money.js';
 import { formatRef } from '../packages/domain/src/sources.js';
 
 // These run on the committed dataset: they prove every headline figure in the
@@ -22,6 +22,12 @@ test('dataset loads with source line numbers', () => {
   assert.equal(ds.purchases.length, 51);
   assert.equal(ds.costs.length, 31);
   assert.equal(ds.sales[0]!.line, 2);
+});
+
+test('card and cash totals match data/README.md', () => {
+  const total = (method: 'card' | 'cash') => toRsdNumber(sumMinor(ds.sales.filter((s) => s.paymentMethod === method).map((s) => s.amount)));
+  assert.equal(total('card'), 313710);
+  assert.equal(total('cash'), 219410);
 });
 
 test('stock check: only Schweppes Tonic is sold beyond deliveries', () => {

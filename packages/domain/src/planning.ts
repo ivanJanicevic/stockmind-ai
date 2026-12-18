@@ -3,11 +3,11 @@
 // row carries its sources, and anything the data can't support is reported as
 // missing instead of being estimated.
 
-import { atLocation, chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
+import { atLocation, chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase, type Sale } from './dataset.js';
 import { unitCost } from './analytics.js';
 import { addDays, daysBetween } from './dates.js';
 import { Decimal, minor, netOf, round2, toMinor, toRsdNumber, ZERO, type Minor } from './money.js';
-import { formatRef, uniqueRefs, type SourceRef } from './sources.js';
+import { formatRef, spanRef, uniqueRefs, type SourceRef } from './sources.js';
 
 // Row ids must be plain tokens: bottled items' material key is their name.
 export const materialId = (m: Material) => (m.supplierCodes[0] ?? m.key).replace(/[^A-Za-z0-9_-]+/g, '_');
@@ -49,7 +49,7 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
   const weekDays = (w: number) => Math.min(7, daysBetween(addDays(first, w * 7), last) + 1);
   const monthDays = (m: string) => new Set(ds.sales.filter((s) => s.businessDay.startsWith(m)).map((s) => s.businessDay)).size;
 
-  type Group = Omit<SalesPeriodRow, 'grossRevenue' | 'netRevenue' | 'source'> & { gross: bigint; net: Decimal; lines: number[] };
+  type Group = Omit<SalesPeriodRow, 'grossRevenue' | 'netRevenue' | 'source'> & { gross: bigint; net: Decimal; rows: Sale[] };
   const groups = new Map<string, Group>();
   for (const s of chronological(ds.sales)) {
     for (const [period, key, days] of [
@@ -60,20 +60,22 @@ export function salesByPeriod(ds: Dataset): SalesPeriodRow[] {
       const id = `${period}|${key}|${s.code}`;
       let g = groups.get(id);
       if (!g) {
-        g = { period, key, days, code: s.code, name: s.name, units: 0, gross: 0n, net: new Decimal(0), lines: [] };
+        g = { period, key, days, code: s.code, name: s.name, units: 0, gross: 0n, net: new Decimal(0), rows: [] };
         groups.set(id, g);
       }
       g.units += s.qty.toNumber();
       g.gross += s.amount;
       g.net = g.net.plus(netOf(s.amount, s.vatRate));
-      g.lines.push(s.line);
+      g.rows.push(s);
     }
   }
-  return [...groups.values()].map(({ lines, gross, net, ...g }) => ({
+  // Each row cites the span of its sales. All sales come from one table today;
+  // with several, only the first table's span would be kept here.
+  return [...groups.values()].map(({ rows, gross, net, ...g }) => ({
     ...g,
     grossRevenue: minor(gross),
     netRevenue: toMinor(net),
-    source: ref(FILES.sales, `${Math.min(...lines)}..${Math.max(...lines)} (${lines.length} rows)`),
+    source: spanRef(rows)[0]!,
   }));
 }
 
@@ -126,7 +128,7 @@ export function productProfit(ds: Dataset): ProfitRow[] {
         currentProfitPerUnit: toMinor(netOf(p.price, p.vatRate).minus(now.cost)),
         costMissing: missing,
         sources: [
-          ...(sales.length ? [ref(FILES.sales, `${sales[0]!.line}..${sales.at(-1)!.line} (${sales.length} rows)`)] : []),
+          ...spanRef(sales),
           ...now.sources,
         ],
       };
@@ -238,7 +240,7 @@ export function buildLots(ds: Dataset, noteLots: NoteLot[], registerLocationId: 
     if (notes.has(p.noteNo)) continue;
     const m = [...ds.materials.values()].find((x) => matches(x, p));
     if (!m) continue;
-    lots.push({ material: m.key, locationId: registerLocationId, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty.toNumber() * m.factor, source: ref(FILES.purchases, p.line) });
+    lots.push({ material: m.key, locationId: registerLocationId, noteNo: p.noteNo || p.invoiceNo, deliveryDate: p.date, expiryDate: null, quantity: p.qty.toNumber() * m.factor, source: p.source });
   }
   return { lots, unmatched };
 }
