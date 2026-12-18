@@ -15,7 +15,7 @@ import { HOSTED_NETWORK, readInviteLink } from '@jigjoy/mozaik-network/invite-li
 import { NetworkClient } from '@jigjoy/mozaik-network/network-client';
 
 import { loadConfig, parseApprovals, parseCorrections, type Config } from './config.js';
-import { DATA_DIR, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf, readText } from './data/load.js';
+import { DATA_DIR, DEFAULT_LOCATION, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf, readText } from './data/load.js';
 import {
   FILES,
   MATCH_DEFAULTS,
@@ -47,6 +47,7 @@ import {
   recommendationLines,
   replenishment,
   salesByPeriod,
+  salesSpan,
   type NoteLot,
   allowedFigures,
   parseFindings,
@@ -361,6 +362,7 @@ function computePlanning(): PlanningSection {
     }
     for (const l of c.note!.lines) {
       noteLots.push({
+        locationId: DEFAULT_LOCATION.id,
         noteNo: c.note!.noteNumber.value,
         deliveryDate: c.note!.deliveryDate.value,
         code: l.code,
@@ -370,12 +372,12 @@ function computePlanning(): PlanningSection {
       });
     }
   }
-  const { lots, unmatched } = buildLots(ds, noteLots);
+  const { lots, unmatched } = buildLots(ds, noteLots, DEFAULT_LOCATION.id);
   const { rows: lotRows, uncovered } = lotRisk(ds, lots);
   const promos = promotionCandidates(ds, lotRows);
   const repl = replenishment(ds, lotRows, planningParams, uncovered);
   return {
-    asOf: ds.sales.at(-1)!.date,
+    asOf: salesSpan(ds.sales).last,
     profit: profitRows,
     comparison: comparison.rows,
     monthly: comparison.monthly,

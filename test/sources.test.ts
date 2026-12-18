@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
-import { loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf } from '../src/data/load.js';
+import { DEFAULT_LOCATION, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf } from '../src/data/load.js';
 import { MATCH_DEFAULTS, matchInvoice, missingDocuments } from '../packages/domain/src/ap.js';
 import { periodResult, priceChanges, stockCheck, unitMargins, weeklyTrend } from '../packages/domain/src/analytics.js';
 import { FILES, ref, textRef } from '../packages/domain/src/dataset.js';
@@ -45,9 +45,9 @@ test('every check, analytics row and planning row has at least one source', () =
   assert.deepEqual(unsourced(missingDocuments(ds.purchases, [])), []);
 
   const noteLots: NoteLot[] = cases.flatMap((c) =>
-    c.note!.lines.map((l) => ({ noteNo: c.note!.noteNumber.value, deliveryDate: c.note!.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: textRef(`text/${c.noteFile}`, l.quote) }))
+    c.note!.lines.map((l) => ({ locationId: DEFAULT_LOCATION.id, noteNo: c.note!.noteNumber.value, deliveryDate: c.note!.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: textRef(`text/${c.noteFile}`, l.quote) }))
   );
-  const { rows: lots, uncovered } = lotRisk(ds, buildLots(ds, noteLots).lots);
+  const { rows: lots, uncovered } = lotRisk(ds, buildLots(ds, noteLots, DEFAULT_LOCATION.id).lots);
   assert.deepEqual(unsourced(salesByPeriod(ds).map((r) => ({ id: `${r.period} ${r.key} ${r.code}`, sources: [r.source] }))), []);
   assert.deepEqual(unsourced(productProfit(ds)), []);
   assert.deepEqual(unsourced(periodComparison(ds).rows), []);

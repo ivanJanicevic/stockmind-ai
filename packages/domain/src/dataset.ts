@@ -26,10 +26,19 @@ export const textRef = (file: string, quote?: string): SourceRef => ({
   ...(quote !== undefined ? { quote } : {}),
 });
 
+// A café location. Business days start at `dayCutoff` (HH:MM, Belgrade time);
+// the default 00:00 makes the business day the calendar day.
+export interface Location {
+  id: string;
+  dayCutoff: string;
+}
+
 export interface Sale {
   line: number;
-  date: string;
-  time: string;
+  locationId: string;
+  date: string; // Belgrade local date as printed on the receipt (ISO YYYY-MM-DD)
+  time: string; // Belgrade local time, HH:MM:SS
+  businessDay: string; // ISO date the sale counts for, after the location's day cut-off
   receipt: string;
   refund: boolean;
   code: number;
@@ -94,3 +103,25 @@ export interface Dataset {
   materials: Map<string, Material>;
   recipes: Map<number, Component[]>;
 }
+
+// Sales in time order (printed local date and time, then source line). Every
+// analytics and planning function sorts its own input with this, so callers
+// may pass rows in any order.
+export const chronological = (sales: Sale[]) =>
+  [...sales].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.line - b.line || a.locationId.localeCompare(b.locationId));
+
+// First and last business day with sales.
+export function salesSpan(sales: Sale[]): { first: string; last: string } {
+  let first = sales[0]!.businessDay;
+  let last = first;
+  for (const s of sales) {
+    if (s.businessDay < first) first = s.businessDay;
+    if (s.businessDay > last) last = s.businessDay;
+  }
+  return { first, last };
+}
+
+// The dataset with only one location's sales. Analytics and planning aggregate
+// every sale they are given (all locations = company total); pass
+// atLocation(ds, id) for one location. Purchases and costs carry no location.
+export const atLocation = (ds: Dataset, locationId: string): Dataset => ({ ...ds, sales: ds.sales.filter((s) => s.locationId === locationId) });
