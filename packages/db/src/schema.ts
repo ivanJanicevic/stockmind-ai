@@ -432,6 +432,7 @@ export interface DocumentTable {
   channel: DocumentChannel;
   sha256: string;
   storage_key: string; // org/<org_id>/doc/<sha256>
+  storage_version: string | null; // the S3 VersionId openDocument reads; null: no object stored (import, seed)
   size_bytes: Int8;
   media_type: string;
   original_name: string | null;

@@ -21,6 +21,7 @@ import { createTestDatabase, seedTwoOrgs, SKIP_WITHOUT_DB, tenantTables, urlFor,
 
 const code = (e: unknown) => (e as { code?: unknown }).code;
 const RLS_VIOLATION = (e: unknown) => code(e) === '42501' && /row-level security/.test(String((e as Error).message));
+const PERMISSION_DENIED = (e: unknown) => code(e) === '42501' && /permission denied/.test(String((e as Error).message));
 const FK_VIOLATION = (e: unknown) => code(e) === '23503';
 const isEmpty = (v: unknown) => v === null || v === undefined || (Array.isArray(v) && v.length === 0);
 
@@ -38,7 +39,7 @@ describe('tenant isolation', { skip: SKIP_WITHOUT_DB }, () => {
   before(async () => {
     if (SKIP_WITHOUT_DB) return;
     t = await createTestDatabase();
-    ({ a, b } = await seedTwoOrgs(t.app));
+    ({ a, b } = await seedTwoOrgs(t));
     tables = await tenantTables(t.admin);
   });
   after(async () => {
@@ -119,15 +120,29 @@ describe('tenant isolation', { skip: SKIP_WITHOUT_DB }, () => {
     );
     await assert.rejects(insertLocation, RLS_VIOLATION);
 
+    // The app role may not create organizations at all (0010).
     const insertOrganization = withTenant(t.app, a.orgId, (trx) =>
       trx.insertInto('organization').values({ id: randomUUID(), name: 'Planted', kind: 'agency' }).execute()
     );
-    await assert.rejects(insertOrganization, RLS_VIOLATION);
+    await assert.rejects(insertOrganization, PERMISSION_DENIED);
 
     const moveSupplier = withTenant(t.app, a.orgId, (trx) =>
       trx.updateTable('supplier').set({ org_id: b.orgId }).where('id', '=', a.supplierId).execute()
     );
     await assert.rejects(moveSupplier, RLS_VIOLATION);
+  });
+
+  test("app_user: A reads only its own members, and can't create, change or delete users", async () => {
+    const visible = await withTenant(t.app, a.orgId, (trx) => trx.selectFrom('app_user').select('id').execute());
+    assert.deepEqual(visible, [{ id: a.userId }]);
+
+    for (const write of [
+      (trx: Tx) => trx.insertInto('app_user').values({ email: `planted-${randomUUID()}@example.test`, display_name: 'Planted' }).execute(),
+      (trx: Tx) => trx.updateTable('app_user').set({ display_name: 'Changed' }).where('id', '=', b.userId).execute(),
+      (trx: Tx) => trx.deleteFrom('app_user').where('id', '=', b.userId).execute(),
+    ]) {
+      await assert.rejects(withTenant(t.app, a.orgId, write), PERMISSION_DENIED);
+    }
   });
 
   test("a row of A can't reference B's rows: the composite foreign keys fail", async () => {

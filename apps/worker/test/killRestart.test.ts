@@ -40,7 +40,7 @@ for (const hang of ['in_tx', 'after_commit'] as const) {
       const boss = await startBoss({ connectionString: t.appUrl, supervise: false, schedule: false });
       await followUp.createQueues(boss);
       await advance.createQueues(boss);
-      const { a } = await seedTwoOrgs(t.app);
+      const { a } = await seedTwoOrgs(t);
       const processed = () => withTenant(t.app, a.orgId, (trx) => trx.selectFrom('processed_job').selectAll().execute());
       const caseRow = () => withTenant(t.app, a.orgId, (trx) => trx.selectFrom('ap_case').select(['state', 'version']).where('id', '=', a.caseId).executeTakeFirstOrThrow());
 

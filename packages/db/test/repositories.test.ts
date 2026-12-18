@@ -61,7 +61,7 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
 
   before(async () => {
     t = await createTestDatabase();
-    demo = await seedDemo(t.app);
+    demo = await seedDemo(t.app, t.admin);
     db = (await withTenant(t.app, demo.orgId, (trx) => loadDataset(trx, demo.companyId, demo.locationId, FROM, TO)))!;
     inputs = new Map();
     await withTenant(t.app, demo.orgId, async (trx) => {

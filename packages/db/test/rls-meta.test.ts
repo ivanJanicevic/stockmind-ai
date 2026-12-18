@@ -13,12 +13,16 @@ import { createTestDatabase, SKIP_WITHOUT_DB, tenantTables, type TestDatabase } 
 // The only tables outside row-level security, each with its reason. A table
 // lands here only by an explicit decision.
 const EXCEPTION_TABLES: Record<string, string> = {
-  'public.app_user': 'global: a user can belong to several organizations, so it has no org_id; the login lookup (finding a user and their orgs before app.org_id is known) belongs to E04 / ADR 006',
   'public.kysely_migration': "the Kysely Migrator's bookkeeping, created and owned by the admin login; no tenant data and no grant to stockmind_app",
   'public.kysely_migration_lock': "the Kysely Migrator's lock row, created and owned by the admin login; no tenant data and no grant to stockmind_app",
 };
 const EXCEPTION_SCHEMAS: Record<string, string> = {
   pgboss: "pg-boss's own tables (the job queue); job payloads carry ids only and every handler runs its queries in withTenant (plan E03, Risks)",
+};
+// Tables with row-level security but no org_id, so not the tenant policy.
+const MEMBERSHIP_TABLES: Record<string, string> = {
+  'public.app_user':
+    'global: a user can belong to several organizations, so it has no org_id; stockmind_app may only read the users with a membership in the current organization (0010), and users are created as support until E04',
 };
 
 // The policy expression, normalised so the comparison doesn't depend on how
@@ -77,17 +81,47 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and left(n.nspname, 3) <> 'pg_'
       order by 1`.execute(t.admin);
 
-    const unlisted = rows.filter((r) => !tenant.has(r.name) && !(r.name in EXCEPTION_TABLES) && !(r.schema in EXCEPTION_SCHEMAS)).map((r) => r.name);
+    const unlisted = rows
+      .filter((r) => !tenant.has(r.name) && !(r.name in EXCEPTION_TABLES) && !(r.name in MEMBERSHIP_TABLES) && !(r.schema in EXCEPTION_SCHEMAS))
+      .map((r) => r.name);
     assert.deepEqual(unlisted, [], 'a table without org_id needs row-level security or an entry in EXCEPTION_TABLES');
 
     // An exception must still be needed: it exists and has not become a tenant table.
     const names = new Set(rows.map((r) => r.name));
-    for (const [name, reason] of Object.entries(EXCEPTION_TABLES)) {
+    for (const [name, reason] of Object.entries({ ...EXCEPTION_TABLES, ...MEMBERSHIP_TABLES })) {
       assert.ok(reason.trim().length > 0, `${name} has a reason`);
       assert.ok(names.has(name), `${name} is listed as an exception but does not exist`);
       assert.ok(!tenant.has(name), `${name} has org_id now: remove the exception, it needs the tenant policy`);
     }
     for (const reason of Object.values(EXCEPTION_SCHEMAS)) assert.ok(reason.trim().length > 0);
+  });
+
+  test('app_user: ENABLE + FORCE row-level security, one SELECT policy on memberships in app.org_id, and stockmind_app may only read it', async () => {
+    const flag = await sql<{ enabled: boolean; forced: boolean }>`
+      select relrowsecurity as enabled, relforcerowsecurity as forced from pg_class where oid = 'public.app_user'::regclass`.execute(t.admin);
+    assert.deepEqual(flag.rows, [{ enabled: true, forced: true }]);
+
+    const { rows: policies } = await sql<{ permissive: string; roles: string; cmd: string; qual: string | null; with_check: string | null }>`
+      select permissive, array_to_string(roles, ',') as roles, cmd, qual, with_check
+      from pg_policies where schemaname = 'public' and tablename = 'app_user'`.execute(t.admin);
+    assert.equal(policies.length, 1, 'only the membership policy');
+    const [p] = policies;
+    assert.ok(p);
+    assert.deepEqual({ permissive: p.permissive, roles: p.roles, cmd: p.cmd, with_check: p.with_check }, { permissive: 'PERMISSIVE', roles: 'public', cmd: 'SELECT', with_check: null });
+    const qual = normalise(p.qual ?? '');
+    for (const membership of ['org_membership', 'company_membership', 'location_membership']) {
+      assert.ok(qual.includes(membership), `the policy checks ${membership}`);
+    }
+    assert.equal(qual.split(normalise("nullif(current_setting('app.org_id', true), '')::uuid")).length - 1, 3, 'each membership is filtered on app.org_id');
+
+    // Users and organizations are created as support until E04.
+    const { rows: grants } = await sql<Record<string, boolean>>`
+      select has_table_privilege('stockmind_app', 'public.app_user', 'SELECT') as app_user_select,
+        has_table_privilege('stockmind_app', 'public.app_user', 'INSERT') as app_user_insert,
+        has_table_privilege('stockmind_app', 'public.app_user', 'UPDATE') as app_user_update,
+        has_table_privilege('stockmind_app', 'public.app_user', 'DELETE') as app_user_delete,
+        has_table_privilege('stockmind_app', 'public.organization', 'INSERT') as organization_insert`.execute(t.admin);
+    assert.deepEqual(grants, [{ app_user_select: true, app_user_insert: false, app_user_update: false, app_user_delete: false, organization_insert: false }]);
   });
 
   test('stockmind_app does not bypass row-level security and owns no table', async () => {

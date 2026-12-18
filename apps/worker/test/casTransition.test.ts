@@ -14,7 +14,7 @@ const isError = (reason: CaseTransitionError['reason']) => (err: unknown) => err
 test('casTransition rejects a stale version and an invalid event, and applies a current one', { skip: SKIP_WITHOUT_DB }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app); // the case is `matching` at version 1
+    const { a } = await seedTwoOrgs(t); // the case is `matching` at version 1
     const tenant = <T>(fn: (trx: Tx) => Promise<T>) => withTenant(t.app, a.orgId, fn);
     const read = () => tenant((trx) => trx.selectFrom('ap_case').select(['state', 'version']).where('id', '=', a.caseId).executeTakeFirstOrThrow());
 

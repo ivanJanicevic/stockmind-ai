@@ -14,7 +14,7 @@ import { createTestDatabase, SKIP_WITHOUT_DB } from './helpers.js';
 test('the seeded demo tenant matches the control totals in data/README.md', { skip: SKIP_WITHOUT_DB }, async () => {
   const t = await createTestDatabase();
   try {
-    const demo = await seedDemo(t.app);
+    const demo = await seedDemo(t.app, t.admin);
     const totals = await withTenant(t.app, demo.orgId, (trx) =>
       trx
         .selectFrom('pos_receipt_line')

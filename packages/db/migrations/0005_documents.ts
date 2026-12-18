@@ -1,5 +1,6 @@
-// Documents and provenance: one row per received file (immutable, a re-upload
-// is a new row), its text layer, and the readings (extractions) of it.
+// Documents and provenance: one row per received file (immutable; the same
+// bytes are stored once per company, 0010), its text layer, and the readings
+// (extractions) of it.
 
 import type { Kysely } from 'kysely';
 

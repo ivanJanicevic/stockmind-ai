@@ -24,7 +24,7 @@ test('diff keeps only the top-level keys that changed', () => {
 test('the app role cannot update or delete audit_log or domain_event rows', { skip: SKIP_WITHOUT_DB }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const subject = { entity: 'ap_case', id: a.caseId };
     await withTenant(t.app, a.orgId, async (trx) => {
       await audit(trx, { actor: { userId: a.userId }, action: 'case.approve', ...subject, before: { state: 'held' }, after: { state: 'approved' } });
@@ -45,7 +45,7 @@ test('the app role cannot update or delete audit_log or domain_event rows', { sk
 test('an audit row rolls back with its change', { skip: SKIP_WITHOUT_DB }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const subject = { entity: 'company', id: a.companyId };
     await assert.rejects(
       withTenant(t.app, a.orgId, async (trx) => {
@@ -70,7 +70,7 @@ test('an audit row rolls back with its change', { skip: SKIP_WITHOUT_DB }, async
 test('the stored diff has only the changed keys, and money and Decimals round-trip', { skip: SKIP_WITHOUT_DB }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const subject = { entity: 'ap_case', id: a.caseId };
     await withTenant(t.app, a.orgId, async (trx) => {
       await audit(trx, {
