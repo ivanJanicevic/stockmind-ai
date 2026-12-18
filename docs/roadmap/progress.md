@@ -50,7 +50,8 @@ Last updated: 2026-12-18
 | [E02-T4](epics/E02-agent-runtime.md) Prompt versioning and raw-output storage | implemented | `roadmap/E02-T4-prompt-versioning` | `1f0f60e` | E03 integration | `promptHash` and pinned per-version hashes, with a test that fails when a prompt changes without a version bump; `replay()`; raw outputs stored per attempt without overwrite (`storeAgentOutput` / `openAgentOutput`); a migration with an immutability trigger on `agent_call`. `ProviderResult` gains a required `raw`. The hashes were computed with a throwaway script, so `npm test` must confirm them. Answers that fail to parse aren't stored until E02-T2; S3 needs `s3:GetObjectVersion`. |
 | [E07-T3](epics/E07-master-data-onboarding.md) Price lists with validity dates | implemented | `roadmap/E07-T3-price-lists` | `73d08e1` | E03 integration | `priceLinesOn` and `withinTolerance` (para or %); `createPriceList` / `changePrice` with audit; `loadMatchInputs` uses the price list valid on the delivery date and falls back to the register per supplier; a register-to-price-list importer; a CSV reader. Migration: `price_list_line.supplier_code` and tolerances; `supplier_item_id` is now nullable. Changes: an identical price always passes; `Policy.priceTolerancePct` is optional (the shape needs agreeing with E07-T1). The demo seed has no price lists. |
 | [E07-T4](epics/E07-master-data-onboarding.md) Items, supplier items, unit conversion | implemented | `roadmap/E07-T4-items` | `e4bf1a6` | E03 integration | `convertQty` / `mapLine` in the domain; the `map_items@1` agent, which only proposes and only points at existing item codes; item and supplier-item repositories; the `item_mapping_proposal` table (confirmed by a person, then saved as a `supplier_item`); `mapItemsJob` (not registered, since there is no provider yet). Lines with no code always need a person; nothing marks unmapped items as excluded from analytics. |
-| [E10-T1](epics/E10-ap-pipeline.md) Case orchestration | in progress | `roadmap/E10-T1-orchestration` | | E03 integration | |
+| [E10-T1](epics/E10-ap-pipeline.md) Case orchestration | implemented | `roadmap/E10-T1-orchestration` | `636c85d` | E03 integration | `apps/worker/src/ap/*`: jobs to extract the invoice or note, pair, match and decide; events (only `ap/events.ts` starts agent jobs); a `Provider` seam (fails closed until E02-T2) and a `Pairer` seam (E10-T2). `check_result` and `decision_log` are written with replay fields. Tests: an end-to-end run gives the pinned `decide()` map; idempotency; a price change re-matches only the affected cases; approvals. **Open:** a correction can only be linked from `rejected_in_sef`, since the prototype's correction on a held invoice has no row in the transition table (a product decision); `check_result unique(match_run_id, name)` breaks an invoice that repeats a line code (a bug); two types are named `Provider`; claims (E10-T5), manual reading (E10-T6) and pairing (E10-T2) are TODOs. |
+| Phase 1 integration | in progress | `roadmap/phase1-integration` | | E03 integration | Merges E02-T4 → E07-T4 → E07-T3 → E10-T1. |
 
 **Next-wave merge note:** E02-T4, E07-T3 and E07-T4 each set `allowUnorderedMigrations` in `migrate.ts` and add to `migrations/index.ts`, so expect small conflicts. E07-T4 and E07-T3 both touch the test fixtures. E02-T4 changes `ProviderResult`, which E10-T1 uses.
 
@@ -79,9 +80,11 @@ Sizes as in the [README](README.md): S = 3 days, M = 10 days, L = 20 days, the t
 
 | Scope | Implemented (not yet merged) | Merged |
 |---|---|---|
-| Whole roadmap, by task count | ≈ 14% (12¼ of 90) | 0% |
-| Whole roadmap, by effort | ≈ 13% (≈ 102 of 770 days) | 0% |
+| Whole roadmap, by task count | ≈ 18% (16¼ of 90) | 0% |
+| Whole roadmap, by effort | ≈ 19% (≈ 145 of 770 days) | 0% |
 | Phase 0 (E01–E06, ≈ 232 days) | ≈ 44% | 0% |
 | E01 | ≈ 90% | 0% |
-| E02 | ≈ 20% | 0% |
 | E03 | ≈ 100% (all 6 tasks) | 0% |
+| E02 | ≈ 30% (T1, T4) | 0% |
+| E07 | ≈ 33% (T3, T4) | 0% |
+| E10 | ≈ 35% (T1) | 0% |
