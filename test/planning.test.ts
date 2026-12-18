@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
 import { loadDataset } from '../src/data/load.js';
-import type { Dataset, Purchase, Sale } from '../packages/domain/src/dataset.js';
+import { ref, textRef, type Dataset, type Purchase, type Sale } from '../packages/domain/src/dataset.js';
 import {
   buildLots,
   buildRecommendationsCsv,
@@ -17,6 +17,7 @@ import {
   type NoteLot,
   type PlanningParams,
 } from '../packages/domain/src/planning.js';
+import { formatRef } from '../packages/domain/src/sources.js';
 import { idealNote, readDoc } from './ideal.js';
 
 const ds = loadDataset();
@@ -26,7 +27,7 @@ const noteLots: NoteLot[] = readdirSync(new URL('../data/text/', import.meta.url
   .filter((f) => f.startsWith('otpremnica-'))
   .flatMap((f) => {
     const n = idealNote(readDoc(f));
-    return n.lines.map((l) => ({ noteNo: n.noteNumber.value, deliveryDate: n.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: `text/${f}: "${l.quote}"` }));
+    return n.lines.map((l) => ({ noteNo: n.noteNumber.value, deliveryDate: n.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: textRef(`text/${f}`, l.quote) }));
   });
 
 test('profit by product: total profit and profit per unit are different rankings', () => {
@@ -96,7 +97,7 @@ function tiny(opts: { lotQty: number; expiry: string; dailySales: number; days: 
     materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
     recipes: new Map([[1, [{ material: 'Sok 0,2 l', qty: 1 }]], [2, []]]),
   };
-  return { ds, lots: [{ noteNo: 'OT-1', deliveryDate: start, code: 'S-1', quantity: opts.lotQty, expiryDate: opts.expiry, source: 'test' }] };
+  return { ds, lots: [{ noteNo: 'OT-1', deliveryDate: start, code: 'S-1', quantity: opts.lotQty, expiryDate: opts.expiry, source: ref('test') }] };
 }
 
 test('at-risk lot: forecast leftover, promotion bounded by cost, no invented uplift', () => {
@@ -165,5 +166,5 @@ test('an unverified delivery note is not used for expiry: its deliveries get unk
   const fanta = lots.filter((l) => l.material === 'Fanta pomorandža 0,25 l staklo');
   assert.equal(fanta.length, 1);
   assert.equal(fanta[0]!.expiryDate, null); // from the purchase register, not invented
-  assert.match(fanta[0]!.source, /nabavne_cene\.csv:\d+/);
+  assert.match(formatRef(fanta[0]!.source), /nabavne_cene\.csv:\d+/);
 });

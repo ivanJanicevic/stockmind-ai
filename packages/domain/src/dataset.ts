@@ -2,6 +2,8 @@
 // number of its source file so any number the app reports can be traced back.
 // Loading it from files is the caller's job (see src/data/load.ts).
 
+import type { SourceRef } from './sources.js';
+
 export const FILES = {
   sales: 'promet_2026-11-26_do_2026-12-25.csv',
   purchases: 'nabavne_cene.csv',
@@ -12,7 +14,17 @@ export const FILES = {
   planning: 'planiranje.json', // synthetic planning parameters (optional)
 } as const;
 
-export const ref = (file: string, line: number) => `${file}:${line}`;
+// A row of a fixture file ("nabavne_cene.csv:45"). `line` may also be a span
+// ("12..980 (55 rows)"); without one the ref cites the whole file.
+export const ref = (file: string, line: number | string = ''): SourceRef => ({ locator: { kind: 'row', table: file, id: String(line) } });
+
+// A document's text layer (text/faktura-04-….txt), with the printed text when
+// one is quoted. The line within the text isn't tracked yet.
+export const textRef = (file: string, quote?: string): SourceRef => ({
+  documentId: file,
+  locator: { kind: 'line', n: 0 },
+  ...(quote !== undefined ? { quote } : {}),
+});
 
 export interface Sale {
   line: number;

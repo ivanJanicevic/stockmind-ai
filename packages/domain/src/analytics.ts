@@ -3,6 +3,7 @@
 // every row lists the source lines it was computed from.
 
 import { FILES, ref, type Dataset, type Material, type Purchase } from './dataset.js';
+import { uniqueRefs, type SourceRef } from './sources.js';
 
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 const dayMs = 86_400_000;
@@ -19,9 +20,9 @@ function priceRow(ds: Dataset, m: Material, date: string): Purchase | undefined 
 }
 
 // Recipe cost of one unit sold, excl. VAT: Σ recipe qty × purchase price ÷ factor.
-export function unitCost(ds: Dataset, code: number, date: string): { cost: number; sources: string[]; missing: string[] } {
+export function unitCost(ds: Dataset, code: number, date: string): { cost: number; sources: SourceRef[]; missing: string[] } {
   let cost = 0;
-  const sources: string[] = [];
+  const sources: SourceRef[] = [];
   const missing: string[] = [];
   for (const part of ds.recipes.get(code) ?? []) {
     const m = ds.materials.get(part.material);
@@ -45,7 +46,7 @@ export interface StockRow {
   remaining: number;
   oversold: boolean;
   firstOversell?: { line: number; receipt: string; date: string; time: string; used: number; delivered: number };
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Recipe consumption vs deliveries received so far (the purchase register
@@ -99,7 +100,7 @@ export interface TrendRow {
   changePct: number | null; // last full week vs first
   priceUnchanged: boolean;
   flagged: boolean;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Flag: ≥ 20 sold in week 1, last full week down ≥ 50 %, price never changed.
@@ -128,7 +129,8 @@ export function weeklyTrend(ds: Dataset): TrendRow[] {
       changePct,
       priceUnchanged,
       flagged: first >= 20 && changePct !== null && changePct <= -50 && priceUnchanged,
-      sources: rows.length ? [`${FILES.sales}:${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows, code ${p.code})`] : [],
+      // No sales: the zero comes from the whole POS export.
+      sources: [rows.length ? ref(FILES.sales, `${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows, code ${p.code})`) : ref(FILES.sales)],
     };
   });
 }
@@ -141,7 +143,7 @@ export interface PriceChangeRow {
   from: number;
   to: number;
   changePct: number;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // First purchase-price increase per material and supplier (excl. VAT).
@@ -187,7 +189,7 @@ export interface MarginRow {
   marginBeforePct: number;
   marginAfterPct: number;
   flagged: boolean;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Margin % = (price excl. VAT − recipe cost) ÷ price excl. VAT, before the
@@ -212,7 +214,8 @@ export function unitMargins(ds: Dataset, split = splitDate(ds)): MarginRow[] {
       marginAfterPct: round2(marginAfterPct),
       // Only compare when every ingredient had a purchase price on both dates.
       flagged: !before.missing.length && !after.missing.length && marginBeforePct - marginAfterPct >= 1,
-      sources: [...new Set([...before.sources, ...after.sources])],
+      // No recipe or no purchase price: the gap is in the recipes.
+      sources: uniqueRefs([...before.sources, ...after.sources, ...(before.sources.length || after.sources.length ? [] : [ref(FILES.recipes)])]),
     };
   });
 }
@@ -230,7 +233,7 @@ export interface PnlRow {
   costMonth: string;
   monthlyResult: number;
   formula: string;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 export interface CostChangeRow {
@@ -239,7 +242,7 @@ export interface CostChangeRow {
   before: number;
   after: number;
   delta: number;
-  sources: string[];
+  sources: SourceRef[];
 }
 
 // Monthly result run-rate = (gross margin ÷ days) × 30 − that month's fixed
@@ -282,7 +285,7 @@ export function periodResult(ds: Dataset, split = splitDate(ds)): { pnl: PnlRow[
       monthlyResult: round2((grossMargin / days) * 30 - fixedCosts),
       formula: `(${round2(grossMargin)} / ${days}) × 30 − ${round2(fixedCosts)}`,
       sources: [
-        `${FILES.sales}:${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows)`,
+        ref(FILES.sales, `${rows[0]!.line}..${rows.at(-1)!.line} (${rows.length} rows)`),
         ...monthCosts.map((c) => ref(FILES.costs, c.line)),
       ],
     };
