@@ -2,6 +2,7 @@
 // types, pools with exact type parsers, tenant transactions, the jsonb codec
 // and the import code.
 
+export * from './audit.js';
 export * from './client.js';
 export * from './codec.js';
 export * from './schema.js';
