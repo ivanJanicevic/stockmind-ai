@@ -354,7 +354,8 @@ export interface AgentCallTable {
   output_tokens: number | null;
   cost_micros: Int8OrNull;
   latency_ms: number | null;
-  output_storage_key: string | null;
+  output_storage_key: string | null; // raw output, storage/agentOutputs.ts
+  output_storage_version: string | null;
   result: JsonOrNull<unknown>;
   reserved_at: CreatedAt;
   finished_at: InstantOrNull;

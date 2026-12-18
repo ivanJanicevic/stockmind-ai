@@ -19,6 +19,7 @@ test('a duplicate agent job enqueue makes one agent_call and one provider call',
   const t = await createBossDatabase();
   try {
     let calls = 0;
+    const stored: string[] = [];
     const extract = defineAgentJob<CasePayload, { invoiceNo: string }>({
       name: 'test.extract',
       parse: parseCasePayload,
@@ -40,7 +41,12 @@ test('a duplicate agent job enqueue makes one agent_call and one provider call',
       provider: async () => {
         calls += 1;
         await sleep(1000); // long enough for the duplicate to find the reservation in flight
-        return { output: { invoiceNo: 'F-1' }, inputTokens: 10, outputTokens: 5, costMicros: 42n };
+        return { raw: '{"invoiceNo": "F-1"}', output: { invoiceNo: 'F-1' }, inputTokens: 10, outputTokens: 5, costMicros: 42n };
+      },
+      // Object storage is covered by packages/db/test/storage.test.ts; here only what callAgent records.
+      storeOutput: async (orgId, callId, attempt, raw) => {
+        stored.push(raw);
+        return { key: `org/${orgId}/agent_call/${callId}/${attempt}`, version: 'v1' };
       },
       handler: async (trx, payload) => {
         await followUp.send(trx, payload);
@@ -64,10 +70,13 @@ test('a duplicate agent job enqueue makes one agent_call and one provider call',
     });
 
     assert.equal(calls, 1);
-    const rows = await withTenant(t.app, a.orgId, (trx) => trx.selectFrom('agent_call').select(['status', 'attempts', 'result', 'cost_micros']).execute());
+    assert.deepEqual(stored, ['{"invoiceNo": "F-1"}']);
+    const rows = await withTenant(t.app, a.orgId, (trx) =>
+      trx.selectFrom('agent_call').select(['id', 'status', 'attempts', 'result', 'cost_micros', 'output_storage_key', 'output_storage_version']).execute()
+    );
     assert.deepEqual(
-      rows.map((r) => ({ ...r })),
-      [{ status: 'succeeded', attempts: 1, result: { invoiceNo: 'F-1' }, cost_micros: 42n }]
+      rows.map(({ id, ...r }) => ({ ...r, output_storage_key: r.output_storage_key?.replace(id, '<id>') })),
+      [{ status: 'succeeded', attempts: 1, result: { invoiceNo: 'F-1' }, cost_micros: 42n, output_storage_key: `org/${a.orgId}/agent_call/<id>/1`, output_storage_version: 'v1' }]
     );
     assert.equal(await jobCount(t.admin, followUp.name), 1);
     const processed = await withTenant(t.app, a.orgId, (trx) => trx.selectFrom('processed_job').select('job_key').execute());

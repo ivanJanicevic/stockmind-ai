@@ -19,6 +19,11 @@
 // Step 3 only records if the reservation is still this attempt's, so a slow
 // attempt that was taken over can't overwrite the newer result.
 //
+// The provider's raw answer text is stored at the end of step 2, still outside
+// any transaction (storeAgentOutput, E02-T4), and step 3 records its pinned
+// object with the result. A failure to store it fails the attempt like a
+// provider error.
+//
 // Agent jobs are enqueued only by orchestrator code, and the next job an agent
 // job sends must not be an agent job for the same task (agents never trigger
 // themselves, CLAUDE.md).
@@ -28,6 +33,7 @@ import type { Job } from 'pg-boss';
 
 import type { Db } from '../../../packages/db/src/client.js';
 import { toJsonb } from '../../../packages/db/src/codec.js';
+import { storeAgentOutput, type StoredAgentOutput } from '../../../packages/db/src/storage/agentOutputs.js';
 import { withTenant, type Tx } from '../../../packages/db/src/tx.js';
 import { queueDef, type JobContext, type JobDef, type JobPayload, type QueueSpec } from './defineJob.js';
 import { claimJob } from './run.js';
@@ -38,13 +44,14 @@ export interface AgentCallSpec {
   subjectType: string;
   subjectId: string;
   subjectVersion: number | null;
-  promptVersion: string;
+  promptVersion: string; // the task's version
   provider: string;
   model: string;
-  inputHash: string; // lowercase sha256 hex of the exact model input
+  inputHash: string; // lowercase sha256 hex of the exact model input: promptHash(task, input) (packages/agents)
 }
 
 export interface ProviderResult<O> {
+  raw: string; // the full answer text, stored as is
   output: O;
   inputTokens: number | null;
   outputTokens: number | null;
@@ -52,6 +59,8 @@ export interface ProviderResult<O> {
 }
 
 export type Provider<O> = (call: AgentCallSpec & { callId: string; attempt: number }) => Promise<ProviderResult<O>>;
+
+export type StoreOutput = (orgId: string, callId: string, attempt: number, raw: string) => Promise<StoredAgentOutput>;
 
 export type AgentCallOutcome = { status: 'recorded'; callId: string } | { status: 'duplicate'; callId: string };
 
@@ -70,7 +79,7 @@ export async function callAgent<O>(
   spec: AgentCallSpec,
   provider: Provider<O>,
   record: (trx: Tx, output: O, callId: string) => Promise<void>,
-  { staleAfterSeconds }: { staleAfterSeconds: number }
+  { staleAfterSeconds, storeOutput = storeAgentOutput }: { staleAfterSeconds: number; storeOutput?: StoreOutput }
 ): Promise<AgentCallOutcome> {
   const key = idempotencyKey(spec);
 
@@ -124,8 +133,10 @@ export async function callAgent<O>(
   // 2. Call the provider, no transaction open.
   const started = Date.now();
   let result: ProviderResult<O>;
+  let stored: StoredAgentOutput;
   try {
     result = await provider({ ...spec, callId, attempt });
+    stored = await storeOutput(orgId, callId, attempt, result.raw);
   } catch (err) {
     await withTenant(db, orgId, (trx) =>
       mine(trx)
@@ -142,6 +153,8 @@ export async function callAgent<O>(
       .set({
         status: 'succeeded',
         result: toJsonb(result.output),
+        output_storage_key: stored.key,
+        output_storage_version: stored.version,
         input_tokens: result.inputTokens,
         output_tokens: result.outputTokens,
         cost_micros: result.costMicros,
@@ -160,6 +173,7 @@ export async function callAgent<O>(
 export interface AgentJobSpec<P extends JobPayload, O> extends QueueSpec<P> {
   agent: (payload: P) => AgentCallSpec;
   provider: Provider<O>;
+  storeOutput?: StoreOutput; // default: object storage (storeAgentOutput)
   // Step 3, after processed_job was claimed: store what the output means and
   // send the next (orchestrator) job with its send(trx, …).
   handler: (trx: Tx, payload: P, output: O, job: JobContext & { callId: string }) => Promise<void>;
@@ -181,6 +195,6 @@ async function runAgentJob<P extends JobPayload, O>(db: Db, spec: AgentJobSpec<P
       if (!(await claimJob(trx, spec.name, spec.key(payload), payload.orgId, job.id))) return;
       await spec.handler(trx, payload, output, { jobId: job.id, retryCount: job.retryCount, callId });
     },
-    { staleAfterSeconds: spec.expireInSeconds }
+    { staleAfterSeconds: spec.expireInSeconds, ...(spec.storeOutput && { storeOutput: spec.storeOutput }) }
   );
 }
