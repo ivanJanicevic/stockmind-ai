@@ -3,6 +3,7 @@
 // return nothing, writes must fail. Starts empty; each task that adds a
 // repository adds its entries here.
 
+import { DEFAULT_POLICY } from '../../../domain/src/ap.js';
 import { Decimal } from '../../../domain/src/money.js';
 import { auditTrail, eventHistory } from '../audit.js';
 import { importPriceListsFromRegister } from '../import/priceLists.js';
@@ -13,6 +14,7 @@ import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
 import { addCaseReceipts, caseReceiptIds, freeReceipts, openInvoiceCases, pairingCandidates, receiptsWithNoteNo, receiptUse } from './pairing.js';
 import { loadPlanningParams } from './planning.js';
+import { companyPolicy, replayDecisions, updateCompanyPolicy } from './policy.js';
 import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
 import { confirmSupplierAccount, createSupplier, listSupplierAccounts, listSuppliers, proposeSupplierAccount, rejectSupplierAccount, updateSupplier } from './suppliers.js';
 import { loadPriceListText, recordPriceListProposal } from './priceListProposals.js';
@@ -22,6 +24,7 @@ export * from './items.js';
 export * from './matchInputs.js';
 export * from './pairing.js';
 export * from './planning.js';
+export * from './policy.js';
 export * from './priceLists.js';
 export * from './suppliers.js';
 export * from './priceListProposals.js';
@@ -73,6 +76,11 @@ export const repositories: RepositoryEntry[] = [
   { name: 'pairingCandidates', kind: 'read', run: (trx, t) => pairingCandidates(trx, t.caseId) },
   { name: 'addCaseReceipts', kind: 'write', run: (trx, t) => addCaseReceipts(trx, t.orgId, t.caseId, [t.receiptId]) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
+  // policy.ts (E10-T4). The other org's company isn't visible, so the update
+  // is rejected before it writes anything.
+  { name: 'companyPolicy', kind: 'read', run: (trx, t) => companyPolicy(trx, t.companyId) },
+  { name: 'updateCompanyPolicy', kind: 'write', run: (trx, t) => updateCompanyPolicy(trx, t.companyId, { ...DEFAULT_POLICY, approvalBelowLimit: true }, { userId: t.userId }) },
+  { name: 'replayDecisions', kind: 'read', run: (trx, t) => replayDecisions(trx, t.caseId) },
   // priceLists.ts and import/priceLists.ts (E07-T3). The other org's
   // supplier, price list or company isn't visible, so each write is rejected
   // before it inserts anything.

@@ -14,17 +14,19 @@ import { sql } from 'kysely';
 import type { ClaimInput } from '../../../packages/agents/src/tasks/draft_claim.js';
 import type { ExplainHoldInput } from '../../../packages/agents/src/tasks/explain_hold.js';
 import type { DocumentInput } from '../../../packages/agents/src/tasks/shared.js';
+import { DEFAULT_POLICY } from '../../../packages/domain/src/ap.js';
 import type { InvoiceDoc, NoteDoc } from '../../../packages/domain/src/documents.js';
 import type { Minor } from '../../../packages/domain/src/money.js';
 import { toJsonb } from '../../../packages/db/src/codec.js';
 import { confirmReceipt, createReceipt } from '../../../packages/db/src/import/ap.js';
 import { insertExtraction } from '../../../packages/db/src/import/documents.js';
+import { replayDecisions, updateCompanyPolicy } from '../../../packages/db/src/repositories/policy.js';
 import { withTenant, type Tx } from '../../../packages/db/src/tx.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
 import { idealInvoice, idealNote } from '../../../test/ideal.js';
 import { matchCase, newMatchRun } from '../src/ap/cases.js';
 import { draftClaimJob } from '../src/ap/claims.js';
-import { approvalRecorded, documentReceived, priceListChanged, receiptConfirmed } from '../src/ap/events.js';
+import { approvalRecorded, documentReceived, policyChanged, priceListChanged, receiptConfirmed } from '../src/ap/events.js';
 import { extractInvoiceJob, extractNoteJob } from '../src/ap/extract.js';
 import { CODE_VERSION, configurePipeline, type Provider } from '../src/ap/seams.js';
 import { startBoss, stopBoss } from '../src/boss.js';
@@ -460,6 +462,51 @@ test('no claim when our own reading failed verification; a claim with an unsourc
   } finally {
     writer = null;
     misread = new Set();
+
+// E10-T4: a policy change re-decides the company's open cases under the new
+// version, and every decision replays from decision_log.
+test('a policy change re-decides open cases under the new version; every decision replays', { skip: SKIP_WITHOUT_DB, timeout: 300_000 }, async () => {
+  const t = await createBossDatabase();
+  try {
+    const run = await runDemo(t);
+    const { demo } = run;
+    const replayAll = () =>
+      run.tenant(async (trx) => {
+        const all = [];
+        for (const c of await trx.selectFrom('ap_case').select('id').orderBy('id').execute()) all.push(...(await replayDecisions(trx, c.id)));
+        return all;
+      });
+    const first = await replayAll();
+    assert.equal(first.length, 7);
+    assert.ok(first.every((r) => r.replayed === r.recorded && r.policyVersion === 1), JSON.stringify(first));
+
+    // Every invoice now needs approval: the ready one goes to needs_approval, holds stay held.
+    const ids = await run.tenant(async (trx) => {
+      const changed = await updateCompanyPolicy(trx, demo.companyId, { ...DEFAULT_POLICY, approvalBelowLimit: true }, { userId: demo.ownerId });
+      assert.equal(changed.version, 2);
+      return policyChanged(trx, { orgId: demo.orgId, companyId: demo.companyId, policyVersion: changed.version });
+    });
+    assert.equal(ids.length, 7);
+    await run.completed(ids);
+    await waitFor('every case to be decided again', async () => (await run.count('decision_log')) === 14 && (await run.cases()).every((c) => DECIDED.includes(c.state)));
+    assert.deepEqual(await decisions(run), { ...PINNED, 'F-MD-2026-55302': 'needs_approval' });
+
+    const log = await run.tenant((trx) => trx.selectFrom('decision_log').select(['policy_version', 'amount', 'policy']).execute());
+    const latest = log.filter((d) => d.policy_version === 2);
+    assert.equal(latest.length, 7);
+    assert.ok(latest.every((d) => d.amount !== null && d.policy.approvalBelowLimit === true));
+    const checks = await run.tenant((trx) => trx.selectFrom('check_result').select(['policy_version']).execute());
+    assert.equal(checks.filter((r) => r.policy_version === 2).length, checks.length / 2);
+
+    const all = await replayAll();
+    assert.equal(all.length, 14);
+    assert.ok(all.every((r) => r.replayed === r.recorded), JSON.stringify(all));
+    const ready = (await run.cases()).find((c) => c.invoice_no === 'F-MD-2026-55302')!;
+    assert.deepEqual(
+      (await run.tenant((trx) => replayDecisions(trx, ready.id))).map((r) => [r.policyVersion, r.recorded]),
+      [[1, 'ready'], [2, 'needs_approval']]
+    );
+  } finally {
     await stopBoss();
     await t.drop();
   }

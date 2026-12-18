@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
 import { loadCases, loadMaster, loadPurchases, matchInputOf } from '../src/data/load.js';
-import { blockingFailures, decide, MATCH_DEFAULTS, matchInvoice, missingDocuments, type ApCase, type Policy } from '../packages/domain/src/ap.js';
+import { blockingFailures, decide, DEFAULT_POLICY, matchInvoice, missingDocuments, type ApCase, type Policy } from '../packages/domain/src/ap.js';
 import { toMinor, toRsdNumber } from '../packages/domain/src/money.js';
 import { idealInvoice, idealNote } from './ideal.js';
 import { pdfText } from '../packages/domain/src/pdf.js';
 
 const purchases = loadPurchases();
 const master = loadMaster();
-const POLICY: Policy = { approvalLimitRsd: toMinor(50_000), ...MATCH_DEFAULTS };
+const POLICY: Policy = { ...DEFAULT_POLICY, approvalLimitRsd: toMinor(50_000) };
 const match = (c: ApCase) => matchInvoice({ ...matchInputOf(c, purchases, master), policy: POLICY });
 
 // What the runtime does once both clerks answered correctly.

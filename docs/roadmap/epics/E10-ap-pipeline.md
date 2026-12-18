@@ -207,6 +207,8 @@ New checks (T3):
 
 **Risks / open questions:** none significant.
 
+As built (`packages/domain/src/ap.ts` `Policy`, `policy.ts`): `approvalLimitRsd`, `approvalBelowLimit`, `approvers` (user ids, empty = any approver), `shortExpiryDays`, `priceTolerance` as `{ para }` or `{ pct }` (a price-list line's own tolerance wins), `amountTolerancePara`, `vatRounding` (per line or per document stays a policy value, default per line half-up, pending OQ-24) and `blockingWarnings` (`short_expiry`, `not_invoiced`). A policy change bumps `company.policy_version`, is audited, and re-matches and re-decides the company's open cases (`policyChanged`); an `accepted_in_sef` case only gets a warning. `decision_log` also stores the amount, so `replayDecisions` can re-run `decide()` from the log.
+
 ### E10-T5 — Claims and hold explanations
 **Goal:** draft a Serbian supplier claim for held cases and a plain-language explanation for owners.
 

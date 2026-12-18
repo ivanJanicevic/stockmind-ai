@@ -18,7 +18,7 @@ import { loadConfig, parseApprovals, parseCorrections, type Config } from './con
 import { DATA_DIR, DEFAULT_LOCATION, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf, readText } from './data/load.js';
 import {
   FILES,
-  MATCH_DEFAULTS,
+  DEFAULT_POLICY,
   periodResult,
   priceChanges,
   stockCheck,
@@ -123,7 +123,7 @@ const config: Config = (() => {
 // invoice above the agent's limit. It cannot release a held invoice.
 // The dashboard can add approvals while it's open (same rule, see approveInvoice).
 const approved = new Set(parseApprovals(process.argv.slice(2)));
-const policy: Policy = { approvalLimitRsd: toMinor(config.approvalLimitRsd), ...MATCH_DEFAULTS };
+const policy: Policy = { ...DEFAULT_POLICY, approvalLimitRsd: toMinor(config.approvalLimitRsd) };
 const approvalNotes = new Map<string, string>([...approved].map((id) => [id, 'command line (--approve)']));
 // `npm run demo` (--dashboard): live page on DASHBOARD_PORT (default 3000).
 const dashboardWanted = process.argv.includes('--dashboard');

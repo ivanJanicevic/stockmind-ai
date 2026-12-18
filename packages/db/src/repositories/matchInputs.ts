@@ -22,7 +22,9 @@
 //              supplier row and the account row (the supplier row when there
 //              is no account); masterRef cites the supplier table;
 //   payer      the company and its default confirmed account;
-//   policy     company.approval_policy (revived by the codec), checked.
+//   policy     the company's policy in force (companyPolicy, policy.ts:
+//              DEFAULT_POLICY when none is stored), and policyVersion its
+//              company.policy_version, read in the same query.
 // null when the case isn't visible.
 
 import { sql } from 'kysely';
@@ -39,8 +41,9 @@ import type { ExtractionKind, TextLayer } from '../schema.js';
 import type { Tx } from '../tx.js';
 import { purchaseOf } from './dataset.js';
 import { priceListLinesOn } from './priceLists.js';
+import { companyPolicy } from './policy.js';
 
-export type LoadedMatchInput = MatchInput & { policy: Policy };
+export type LoadedMatchInput = MatchInput & { policy: Policy; policyVersion: number };
 
 const LAYERS: TextLayer[] = ['ubl', 'pdf_text', 'ocr']; // the first one a document has is the one it was read from
 
@@ -82,7 +85,8 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
           .execute()
       ).map(purchaseOf);
 
-  const company = await trx.selectFrom('company').select(['name', 'pib', 'approval_policy']).where('id', '=', c.company_id).executeTakeFirstOrThrow();
+  const company = await trx.selectFrom('company').select(['name', 'pib']).where('id', '=', c.company_id).executeTakeFirstOrThrow();
+  const { policy, version: policyVersion } = (await companyPolicy(trx, c.company_id))!;
   const payerAccount = await trx
     .selectFrom('company_bank_account')
     .select('account_number')
@@ -103,7 +107,8 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
     supplier: supplier?.supplier,
     masterRef: { locator: { kind: 'row', table: 'supplier', id: '' } },
     payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
-    policy: policyOf(company.approval_policy, `company ${c.company_id} approval_policy`),
+    policy,
+    policyVersion,
   };
 }
 
@@ -208,32 +213,5 @@ async function supplierOn(trx: Tx, companyId: string, pib: string, day: string, 
       source,
       accountSource: account ? { locator: { kind: 'row', table: 'supplier_bank_account', id: account.id, version: account.version } } : source,
     },
-  };
-}
-
-// The stored policy as written by toJsonb: amounts revived to Minor.
-function policyOf(value: unknown, where: string): Policy {
-  const p = value as Partial<Policy> | null;
-  const vat = p?.vatRounding;
-  if (
-    !p ||
-    typeof p.approvalLimitRsd !== 'bigint' ||
-    typeof p.priceTolerancePara !== 'bigint' ||
-    typeof p.amountTolerancePara !== 'bigint' ||
-    (p.priceTolerancePct !== undefined && (typeof p.priceTolerancePct !== 'number' || !(p.priceTolerancePct >= 0))) ||
-    typeof p.shortExpiryDays !== 'number' ||
-    !vat ||
-    (vat.scope !== 'line' && vat.scope !== 'document') ||
-    (vat.mode !== 'half-up' && vat.mode !== 'half-even')
-  ) {
-    throw new Error(`${where} is missing or not a Policy`);
-  }
-  return {
-    approvalLimitRsd: p.approvalLimitRsd,
-    shortExpiryDays: p.shortExpiryDays,
-    priceTolerancePara: p.priceTolerancePara,
-    amountTolerancePara: p.amountTolerancePara,
-    ...(p.priceTolerancePct !== undefined ? { priceTolerancePct: p.priceTolerancePct } : {}),
-    vatRounding: { scope: vat.scope, mode: vat.mode },
   };
 }

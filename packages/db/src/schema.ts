@@ -644,6 +644,7 @@ export interface DecisionLogTable {
   reasons: Defaulted<string[]>;
   policy: Json<Policy>; // snapshot
   policy_version: number;
+  amount: MoneyOrNull; // the amount decide() saw; null on rows from before E10-T4
   input_hash: string;
   code_version: string;
   decided_by: string | null; // null = code

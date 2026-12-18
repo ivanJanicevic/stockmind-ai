@@ -23,10 +23,10 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { sql } from 'kysely';
 
-import { blockingFailures, decide, matchInvoice, type Check, type Decision } from '../../../../packages/domain/src/ap.js';
+import { blockingFailures, decide, matchInvoice, type Check, type Decision, type Policy } from '../../../../packages/domain/src/ap.js';
 import { CASE_TRANSITIONS, transition, type CaseEvent, type CaseFrom, type CaseState } from '../../../../packages/domain/src/caseState.js';
 import type { InvoiceDoc } from '../../../../packages/domain/src/documents.js';
-import { sumMinor } from '../../../../packages/domain/src/money.js';
+import { sumMinor, type Minor } from '../../../../packages/domain/src/money.js';
 import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
 import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
 import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
@@ -71,7 +71,7 @@ const lockPairing = (trx: Tx, companyId: string) => sql`select pg_advisory_xact_
 export const lastDecision = (trx: Tx, caseId: string, version: number) =>
   trx
     .selectFrom('decision_log')
-    .select(['decision', 'match_run_id', 'input_hash', 'policy', 'policy_version', 'code_version'])
+    .select(['decision', 'match_run_id', 'input_hash', 'policy', 'policy_version', 'amount', 'code_version'])
     .where('case_id', '=', caseId)
     .where('case_version', '=', version)
     .orderBy('decided_at', 'desc')
@@ -467,7 +467,7 @@ export const matchCase = defineJob<MatchPayload>({
     if (!REMATCHABLE.includes(c.state)) return; // paid, closed, in SEF, waiting … (see REMATCHABLE)
     const input = await loadMatchInputs(trx, c.id);
     if (!input) return;
-    const { policy_version: policyVersion } = await trx.selectFrom('company').select('policy_version').where('id', '=', c.company_id).executeTakeFirstOrThrow();
+    const { policyVersion } = input;
     const inputHash = sha256(toJsonb(input));
 
     if (c.state !== 'matching') {
@@ -514,9 +514,9 @@ const DECIDE_EVENT: Record<Exclude<Decision, 'approved'>, CaseEvent> = {
   ready: 'decide_ready',
 };
 
-function reasons(decision: Decision, checks: Check[], approvalId: string | null): string[] {
+function reasons(decision: Decision, checks: Check[], policy: Policy, amount: Minor, approvalId: string | null): string[] {
   if (decision === 'held') return blockingFailures({ checks }).map((x) => `${x.name}: ${x.detail}`);
-  if (decision === 'needs_approval') return ['amount above the approval limit'];
+  if (decision === 'needs_approval') return [amount > policy.approvalLimitRsd ? 'amount above the approval limit' : 'the policy requires approval of every invoice'];
   if (decision === 'approved') return [`approval ${approvalId ?? ''}`.trim()];
   return [];
 }
@@ -551,25 +551,35 @@ export const decideCase = defineJob({
     if (!input) return;
 
     const rows = await trx.selectFrom('check_result').selectAll().where('match_run_id', '=', p.runId).where('case_id', '=', c.id).orderBy('ordinal').orderBy('created_at').orderBy('id').execute();
+    // Decisions use the company's current policy version (E10-T4). Checks
+    // made under an earlier version (the policy changed after this run) are
+    // matched again first, so the checks and the decision share one version.
+    if (rows.some((r) => r.policy_version !== input.policyVersion)) {
+      await matchCase.send(trx, newMatchRun(p.orgId, c.id, c.version));
+      return;
+    }
     const checks: Check[] = rows.map((r) => ({ name: r.name, ok: r.ok, blocking: r.blocking, detail: r.detail, impactRsd: r.impact, sources: sourceRefs(r.sources, `check_result ${r.id}`) }));
+    const { policy, policyVersion } = input;
+    const amount = input.invoice.doc.totalAmount.value;
+    // Only the policy's approvers count, when it names any.
     const approvals = await trx
       .selectFrom('approval')
       .select(['id', 'user_id'])
       .where('case_id', '=', c.id)
       .where('case_version', '=', c.version)
       .where('decision', '=', 'approved')
-      .where('amount', '=', input.invoice.doc.totalAmount.value)
+      .where('amount', '=', amount)
+      .$if(policy.approvers.length > 0, (q) => q.where('user_id', 'in', policy.approvers))
       .orderBy('decided_at')
       .orderBy('id')
       .execute();
     // Agent errors never reach matching (they go to needs_manual_reading), so errors is empty.
-    const decision = decide({ id: c.id, invoice: input.invoice.doc, note: input.receipt.doc, errors: [], checks }, input.policy, approvals.length ? [c.id] : []);
-    if (!fromMatching && decision !== 'approved') return; // this approval doesn't cover the version or amount
+    const decision = decide({ id: c.id, invoice: input.invoice.doc, note: input.receipt.doc, errors: [], checks }, policy, approvals.length ? [c.id] : []);
+    if (!fromMatching && decision !== 'approved') return; // this approval doesn't cover the version, amount or approvers
 
     if (fromMatching) await casTransition(trx, c.id, 'matching', c.version, DECIDE_EVENT[decision === 'approved' ? 'needs_approval' : decision]);
     if (decision === 'approved') await casTransition(trx, c.id, 'needs_approval', c.version, 'approval_granted');
     const approval = decision === 'approved' ? approvals[0] : undefined;
-    const { policy_version: policyVersion } = await trx.selectFrom('company').select('policy_version').where('id', '=', c.company_id).executeTakeFirstOrThrow();
     await trx
       .insertInto('decision_log')
       .values({
@@ -578,9 +588,10 @@ export const decideCase = defineJob({
         case_version: c.version,
         match_run_id: p.runId,
         decision,
-        reasons: reasons(decision, checks, approval?.id ?? null),
-        policy: toJsonb(input.policy),
+        reasons: reasons(decision, checks, policy, amount, approval?.id ?? null),
+        policy: toJsonb(policy),
         policy_version: policyVersion,
+        amount,
         input_hash: p.inputHash,
         code_version: CODE_VERSION,
         decided_by: approval?.user_id ?? null, // the approver when an approval released it; null: code decided
@@ -626,6 +637,7 @@ export async function holdRejectedApproval(trx: Tx, a: { id: string; case_id: st
       reasons: [`approval ${a.id} rejected${a.reason ? `: ${a.reason}` : ''}`],
       policy: toJsonb(last.policy),
       policy_version: last.policy_version,
+      amount: last.amount,
       input_hash: last.input_hash,
       code_version: CODE_VERSION,
       decided_by: a.user_id,

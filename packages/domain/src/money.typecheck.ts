@@ -24,7 +24,7 @@ export type MoneyFieldsAreNotNumbers = [
   NoNumbers<NumberTyped<Product, 'price'>>,
   NoNumbers<NumberTyped<Check, 'impactRsd'>>,
   NoNumbers<NumberTyped<Revision, 'atStakeRsd'>>,
-  NoNumbers<NumberTyped<Policy, 'approvalLimitRsd' | 'priceTolerancePara' | 'amountTolerancePara'>>,
+  NoNumbers<NumberTyped<Policy, 'approvalLimitRsd' | 'amountTolerancePara'>>,
   NoNumbers<NumberTyped<MissingDocument, 'totalInclVat'>>,
   NoNumbers<NumberTyped<PaymentOrder, 'amount'>>,
   NoNumbers<NumberTyped<PriceChangeRow, 'from' | 'to'>>,
