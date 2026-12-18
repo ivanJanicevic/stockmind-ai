@@ -8,4 +8,7 @@ export * from './schema.js';
 export * from './tx.js';
 export * from './import/index.js';
 export * from './repositories/index.js';
+export * from './storage/documents.js';
+export * from './storage/limits.js';
+export * from './storage/s3.js';
 export { migrateDown, migrateToLatest, migrator } from './migrate.js';

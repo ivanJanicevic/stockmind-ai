@@ -4,6 +4,7 @@
 // repository adds its entries here.
 
 import type { Tx } from '../tx.js';
+import { documentRepositories } from './documents.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -30,4 +31,4 @@ export interface RepositoryEntry {
   run: (trx: Tx, target: OrgFixture) => Promise<unknown>;
 }
 
-export const repositories: RepositoryEntry[] = [];
+export const repositories: RepositoryEntry[] = [...documentRepositories];
