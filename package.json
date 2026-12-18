@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit && npm run typecheck --workspaces --if-present",
     "test": "tsx --test test/*.test.ts && npm test --workspaces --if-present",
     "build": "tsc && npm run build --workspaces --if-present",
-    "start": "node dist/src/index.js"
+    "start": "node dist/src/index.js",
+    "db:migrate": "npm run db:migrate -w @stockmind/db",
+    "db:migrate:down": "npm run db:migrate:down -w @stockmind/db",
+    "db:seed:demo": "tsx scripts/seed-demo.ts"
   },
   "keywords": [],
   "author": "",

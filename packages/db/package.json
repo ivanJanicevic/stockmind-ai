@@ -5,7 +5,16 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "echo \"no tests yet\"",
-    "build": "tsc"
+    "test": "tsx --test test/*.test.ts",
+    "build": "tsc",
+    "db:migrate": "tsx src/migrate.ts up",
+    "db:migrate:down": "tsx src/migrate.ts down"
+  },
+  "dependencies": {
+    "kysely": "^0.28.2",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.4"
   }
 }

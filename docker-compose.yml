@@ -1,0 +1,40 @@
+# Local Postgres and object storage (plan E03, D3 / D4). Dev credentials only.
+#   docker compose up -d
+#   npm run db:migrate && npm run db:seed:demo
+# Logins: postgres/postgres (admin: migrations, test template) and
+# stockmind_app/stockmind_app (the app; row-level security applies).
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: stockmind
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d stockmind"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3-compatible document storage (E03-T3 creates the bucket with versioning
+  # and object lock).
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: stockmind
+      MINIO_ROOT_PASSWORD: stockmind-dev-secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+volumes:
+  pgdata:
+  miniodata:
