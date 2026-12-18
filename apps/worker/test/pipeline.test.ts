@@ -12,14 +12,15 @@ import { test } from 'node:test';
 import { sql } from 'kysely';
 
 import type { DocumentInput } from '../../../packages/agents/src/tasks/shared.js';
-import type { NoteDoc } from '../../../packages/domain/src/documents.js';
+import type { InvoiceDoc, NoteDoc } from '../../../packages/domain/src/documents.js';
 import type { Minor } from '../../../packages/domain/src/money.js';
 import { toJsonb } from '../../../packages/db/src/codec.js';
 import { confirmReceipt, createReceipt } from '../../../packages/db/src/import/ap.js';
+import { insertExtraction } from '../../../packages/db/src/import/documents.js';
 import { withTenant, type Tx } from '../../../packages/db/src/tx.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
 import { idealInvoice, idealNote } from '../../../test/ideal.js';
-import { matchCase } from '../src/ap/cases.js';
+import { matchCase, newMatchRun } from '../src/ap/cases.js';
 import { approvalRecorded, documentReceived, priceListChanged, receiptConfirmed } from '../src/ap/events.js';
 import { extractInvoiceJob, extractNoteJob } from '../src/ap/extract.js';
 import { CODE_VERSION, configurePipeline, type Pairer, type Provider } from '../src/ap/seams.js';
@@ -278,6 +279,55 @@ test('a price change re-runs only that supplier’s open cases; an approval rele
     assert.equal(final.get('F-ZP-2026-01197')?.state, 'held');
     const last = await run.tenant((trx) => trx.selectFrom('decision_log').select(['decision', 'decided_by']).where('case_id', '=', needsApproval.id).orderBy('decided_at', 'desc').limit(1).executeTakeFirstOrThrow());
     assert.deepEqual({ ...last }, { decision: 'approved', decided_by: demo.ownerId });
+  } finally {
+    await stopBoss();
+    await t.drop();
+  }
+});
+
+// check_result used to be unique per (match run, check name), so an invoice
+// that repeats a line code failed the match job (20261218_fix_check_result_unique).
+test('an invoice that repeats a line code is matched and held, with a check row per line', { skip: SKIP_WITHOUT_DB, timeout: 120_000 }, async () => {
+  const t = await createBossDatabase();
+  try {
+    const demo = await seedDemo(t.app, t.admin); // with readings: the cases wait in matching
+    await startBoss({ connectionString: t.appUrl, schedule: false });
+    await startWorker(t.app, JOBS, { pollingIntervalSeconds: 0.5 });
+    const tenant = <T>(fn: (trx: Tx) => Promise<T>) => withTenant(t.app, demo.orgId, fn);
+    const c = await tenant((trx) =>
+      trx.selectFrom('ap_case').select(['id', 'version', 'invoice_document_id', 'invoice_extraction_id']).where('invoice_no', '=', 'F-OPT-2026-0931').executeTakeFirstOrThrow()
+    );
+
+    // The same reading with the OPT-CC-025 line (invoiced 79,00, agreed 72,00) printed twice.
+    const runId = await tenant(async (trx) => {
+      const e = await trx.selectFrom('extraction').select('payload').where('id', '=', c.invoice_extraction_id!).executeTakeFirstOrThrow();
+      const invoice = e.payload as InvoiceDoc;
+      const line = invoice.lines.find((l) => l.code === 'OPT-CC-025')!;
+      const extractionId = await insertExtraction(trx, demo.orgId, c.invoice_document_id!, {
+        method: 'manual',
+        kind: 'invoice',
+        payload: { ...invoice, lines: [...invoice.lines, line] },
+        problems: [],
+        createdBy: demo.ownerId,
+      });
+      await trx.updateTable('ap_case').set({ invoice_extraction_id: extractionId }).where('id', '=', c.id).execute();
+      const run = newMatchRun(demo.orgId, c.id, c.version);
+      await matchCase.send(trx, run);
+      return run.runId;
+    });
+    await waitFor('the case to be decided', async () => (await tenant((trx) => trx.selectFrom('ap_case').select('state').where('id', '=', c.id).executeTakeFirstOrThrow())).state !== 'matching');
+
+    const rows = await tenant((trx) => trx.selectFrom('check_result').select(['name', 'ordinal']).where('match_run_id', '=', runId).orderBy('ordinal').execute());
+    assert.deepEqual(
+      rows.map((r) => r.ordinal),
+      rows.map((_, i) => i)
+    );
+    assert.equal(rows.filter((r) => r.name === 'price OPT-CC-025').length, 2);
+    const state = await tenant((trx) => trx.selectFrom('ap_case').select('state').where('id', '=', c.id).executeTakeFirstOrThrow());
+    assert.equal(state.state, 'held');
+    const log = await tenant((trx) => trx.selectFrom('decision_log').select(['decision', 'reasons']).where('case_id', '=', c.id).executeTakeFirstOrThrow());
+    assert.equal(log.decision, 'held');
+    assert.equal(log.reasons.filter((r) => r.startsWith('price OPT-CC-025:')).length, 2);
   } finally {
     await stopBoss();
     await t.drop();
