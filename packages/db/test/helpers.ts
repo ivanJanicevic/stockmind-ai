@@ -25,6 +25,14 @@ import { withAdmin, withTenant } from '../src/tx.js';
 // Pass as the `skip` option of a database test.
 export const SKIP_WITHOUT_DB: string | false = process.env.DATABASE_ADMIN_URL ? false : 'set DATABASE_ADMIN_URL to run the database tests';
 
+// A valid Serbian bank account (mod 97 control digits) for a bank code and
+// account number, as BBB-AAAAAAAAAAAAA-KK (E07-T2 tests).
+export function validAccount(bank: string, number: string): string {
+  const middle = number.padStart(13, '0');
+  const control = 98 - Number((BigInt(bank + middle) * 100n) % 97n);
+  return `${bank}-${middle}-${String(control).padStart(2, '0')}`;
+}
+
 // One template per migration set: a changed migration gets a new template.
 const TEMPLATE = `stockmind_tpl_${createHash('sha256')
   .update(Object.entries(migrations).map(([name, m]) => `${name}\n${m.up.toString()}\n${m.down?.toString() ?? ''}`).join('\n'))

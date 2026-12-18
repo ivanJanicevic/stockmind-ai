@@ -24,6 +24,7 @@ import { sumMinor } from '../../../../packages/domain/src/money.js';
 import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
 import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
 import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
+import { accountSeenOnInvoice } from '../../../../packages/db/src/repositories/suppliers.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
 import { casTransition } from '../casTransition.js';
 import { defineJob, type Retry } from '../defineJob.js';
@@ -274,6 +275,8 @@ export const matchCase = defineJob<MatchPayload>({
     }
 
     const checks = matchInvoice(input);
+    // A new account on the invoice waits for a person (E07-T2); the case stays held on bank_account.
+    if (c.supplier_id && checks.some((x) => x.name === 'bank_account' && !x.ok)) await accountSeenOnInvoice(trx, c.supplier_id, input);
     await trx
       .insertInto('check_result')
       .values(

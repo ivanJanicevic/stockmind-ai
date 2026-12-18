@@ -224,8 +224,10 @@ export interface SupplierBankAccountTable extends Versioned {
   bank_name: string | null;
   status: BankAccountStatus;
   source: JsonOrNull<SourceRef>;
-  verified_by: string | null;
+  proposed_by: string | null; // the person who entered it; null when code saw it (E07-T2)
+  verified_by: string | null; // the person who confirmed or rejected it
   verified_at: InstantOrNull;
+  verification_note: string | null; // how it was confirmed out of band, or why it was rejected
   created_at: CreatedAt;
 }
 

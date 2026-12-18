@@ -14,10 +14,12 @@
 //              fallback: purchase_register_line rows with invoice_no =
 //              registerNo; registerRef cites the purchase_register_line table;
 //   supplier   the supplier with the invoice's PIB and its confirmed account,
-//              both valid on the delivery date ('' when there is no such
-//              account, so the bank_account check holds the invoice), citing
-//              the supplier row and the account row (the supplier row when
-//              there is no account); masterRef cites the supplier table;
+//              both valid on the delivery date: of several confirmed accounts
+//              (E07-T2), the one the invoice prints, else the latest ('' when
+//              there is none, so the bank_account check holds the invoice; a
+//              pending or rejected account is never used), citing the
+//              supplier row and the account row (the supplier row when there
+//              is no account); masterRef cites the supplier table;
 //   payer      the company and its default confirmed account;
 //   policy     company.approval_policy (revived by the codec), checked.
 // null when the case isn't visible.
@@ -29,6 +31,7 @@ import type { InvoiceDoc, NoteDoc, NoteLine } from '../../../domain/src/document
 import { compact } from '../../../domain/src/parsing.js';
 import { priceLinesOn } from '../../../domain/src/priceLists.js';
 import type { SourceRef } from '../../../domain/src/sources.js';
+import { normalizeAccount } from '../../../domain/src/validation.js';
 
 import { sourceRef } from '../codec.js';
 import type { ExtractionKind, TextLayer } from '../schema.js';
@@ -84,7 +87,7 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
 
   const registerNo = c.register_no ?? invoiceDoc.invoiceNumber.value;
   const day = receipt.delivery_date;
-  const supplier = await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day);
+  const supplier = await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day, invoiceDoc.supplierAccount.value);
   const listed = supplier ? await priceListLinesOn(trx, supplier.id, day) : null;
   const priceLines = listed
     ? priceLinesOn(listed, day)
@@ -150,7 +153,7 @@ async function documentRef(trx: Tx, documentId: string): Promise<SourceRef> {
   return { documentId: d.id, sha256: d.sha256, locator: { kind: 'line', n: 0 } };
 }
 
-async function supplierOn(trx: Tx, companyId: string, pib: string, day: string): Promise<{ id: string; supplier: Supplier } | undefined> {
+async function supplierOn(trx: Tx, companyId: string, pib: string, day: string, printedAccount: string): Promise<{ id: string; supplier: Supplier } | undefined> {
   const s = await trx
     .selectFrom('supplier')
     .select(['id', 'version', 'name', 'pib', 'emails', 'phone'])
@@ -161,7 +164,7 @@ async function supplierOn(trx: Tx, companyId: string, pib: string, day: string):
     .orderBy('valid_from', 'desc')
     .executeTakeFirst();
   if (!s) return undefined;
-  const account = await trx
+  const accounts = await trx
     .selectFrom('supplier_bank_account')
     .select(['id', 'version', 'account_number'])
     .where('supplier_id', '=', s.id)
@@ -169,7 +172,10 @@ async function supplierOn(trx: Tx, companyId: string, pib: string, day: string):
     .where('valid_from', '<=', day)
     .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
     .orderBy('valid_from', 'desc')
-    .executeTakeFirst();
+    .orderBy('id')
+    .execute();
+  const printed = normalizeAccount(printedAccount);
+  const account = accounts.find((a) => printed !== null && normalizeAccount(a.account_number) === printed) ?? accounts[0];
   const source: SourceRef = { locator: { kind: 'row', table: 'supplier', id: s.id, version: s.version } };
   return {
     id: s.id,

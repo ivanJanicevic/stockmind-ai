@@ -18,6 +18,7 @@ import * as hardening from './0010_hardening.js';
 import * as e02t4AgentOutput from './20261218_e02t4_agent_output.js';
 import * as e07t4ItemMappingProposal from './20261218_e07t4_item_mapping_proposal.js';
 import * as e07t3PriceListLines from './20261218_e07t3_price_list_lines.js';
+import * as e07t2SupplierAccountWorkflow from './20261218_e07t2_supplier_account_workflow.js';
 import * as fixCheckResultUnique from './20261218_fix_check_result_unique.js';
 
 export const migrations: Record<string, Migration> = {
@@ -34,5 +35,6 @@ export const migrations: Record<string, Migration> = {
   '20261218_e02t4_agent_output': e02t4AgentOutput,
   '20261218_e07t4_item_mapping_proposal': e07t4ItemMappingProposal,
   '20261218_e07t3_price_list_lines': e07t3PriceListLines,
+  '20261218_e07t2_supplier_account_workflow': e07t2SupplierAccountWorkflow,
   '20261218_fix_check_result_unique': fixCheckResultUnique,
 };
