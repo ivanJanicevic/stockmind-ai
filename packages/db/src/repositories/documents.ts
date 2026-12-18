@@ -1,7 +1,7 @@
 // Registry entries for document storage (E03-T3). Both are rejected by the
 // database before storage is touched, so the isolation suite runs them
-// without MinIO: openDocument finds no row, storeDocument's insert fails the
-// row-level-security check.
+// without MinIO: openDocument finds no row, storeDocument doesn't find the
+// company under row-level security.
 
 import { openDocument, storeDocument } from '../storage/documents.js';
 import type { RepositoryEntry } from './index.js';

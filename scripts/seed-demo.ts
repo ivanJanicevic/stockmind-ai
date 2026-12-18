@@ -9,14 +9,16 @@
 // Document bytes are not uploaded to object storage here (E03-T3).
 // Not financial advice: decision support on synthetic data.
 //
-//   npm run db:seed:demo     (DATABASE_URL = the app login; run db:migrate first)
+//   npm run db:seed:demo     (DATABASE_URL = the app login, DATABASE_ADMIN_URL =
+//                             a login that may SET ROLE stockmind_support;
+//                             run db:migrate first)
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { FILES, MATCH_DEFAULTS, ref, toMinor, verifyInvoice, verifyNote, type Policy } from '../packages/domain/src/index.js';
-import { createDb, type Db } from '../packages/db/src/client.js';
+import { adminUrl, createDb, type Db } from '../packages/db/src/client.js';
 import {
   confirmReceipt,
   createApCase,
@@ -33,7 +35,7 @@ import {
   insertExtraction,
   type CompanyScope,
 } from '../packages/db/src/import/index.js';
-import { withTenant } from '../packages/db/src/tx.js';
+import { withAdmin, withTenant } from '../packages/db/src/tx.js';
 import { DATA_DIR, loadCases, loadCosts, loadMaster, loadPlanningParams, loadProducts, loadPurchases, loadRecipes, loadSales } from '../src/data/load.js';
 import { idealInvoice, idealNote } from '../test/ideal.js';
 
@@ -50,19 +52,23 @@ export interface DemoTenant {
   caseIds: Map<string, string>; // "04" → ap_case id
 }
 
-export async function seedDemo(db: Db): Promise<DemoTenant> {
-  return withTenant(db, DEMO_ORG_ID, async (trx) => {
+// The organization and the users are created as support first (the app role
+// may not create either, migration 0010; signup is E04), the rest as the app
+// role. If the second step fails, the organization stays: recreate the
+// database to seed again.
+export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
+  const orgId = DEMO_ORG_ID;
+  const { owner, receiver } = await withAdmin(admin, async (trx) => {
     if (await trx.selectFrom('organization').select('id').where('id', '=', DEMO_ORG_ID).executeTakeFirst()) {
       throw new Error('the demo tenant is already seeded; recreate the database to seed it again');
     }
-    const orgId = DEMO_ORG_ID;
     await trx.insertInto('organization').values({ id: orgId, name: 'Kafe „Plava Šolja“ (izmišljeno)', kind: 'direct' }).execute();
-
     const user = async (email: string, name: string) =>
       (await trx.insertInto('app_user').values({ email, display_name: name }).returning('id').executeTakeFirstOrThrow()).id;
-    const owner = await user('vlasnik@plavasolja.example', 'Vlasnik (demo)');
-    const receiver = await user('sank@plavasolja.example', 'Šanker (demo)');
+    return { owner: await user('vlasnik@plavasolja.example', 'Vlasnik (demo)'), receiver: await user('sank@plavasolja.example', 'Šanker (demo)') };
+  });
 
+  return withTenant(db, DEMO_ORG_ID, async (trx) => {
     const master = loadMaster();
     const masterRef = ref(FILES.suppliers);
     const companyId = await importCompany(trx, orgId, {
@@ -176,11 +182,12 @@ export async function seedDemo(db: Db): Promise<DemoTenant> {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const db = createDb();
-  seedDemo(db)
+  const admin = createDb(adminUrl());
+  seedDemo(db, admin)
     .then((t) => console.log(`seeded demo tenant ${t.orgId}: ${t.caseIds.size} AP cases (synthetic data, not financial advice)`))
     .catch((err: unknown) => {
       console.error(err);
       process.exitCode = 1;
     })
-    .finally(() => db.destroy());
+    .finally(() => Promise.all([db.destroy(), admin.destroy()]));
 }

@@ -29,26 +29,27 @@ export interface NewDocument {
   receivedBy?: string;
 }
 
-export async function insertDocument(trx: Tx, scope: CompanyScope, d: NewDocument): Promise<string> {
+// The document row; storeDocument adds the stored object's version to it.
+export function documentRow(scope: CompanyScope, d: NewDocument) {
   const sha256 = sha256Hex(d.bytes);
-  const row = await trx
-    .insertInto('document')
-    .values({
-      org_id: scope.orgId,
-      company_id: scope.companyId,
-      kind: d.kind,
-      channel: d.channel,
-      sha256,
-      storage_key: documentKey(scope.orgId, sha256),
-      size_bytes: d.bytes.byteLength,
-      media_type: d.mediaType,
-      original_name: d.originalName ?? null,
-      supplier_id: d.supplierId ?? null,
-      number: d.number ?? null,
-      received_by: d.receivedBy ?? null,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
+  return {
+    org_id: scope.orgId,
+    company_id: scope.companyId,
+    kind: d.kind,
+    channel: d.channel,
+    sha256,
+    storage_key: documentKey(scope.orgId, sha256),
+    size_bytes: d.bytes.byteLength,
+    media_type: d.mediaType,
+    original_name: d.originalName ?? null,
+    supplier_id: d.supplierId ?? null,
+    number: d.number ?? null,
+    received_by: d.receivedBy ?? null,
+  };
+}
+
+export async function insertDocument(trx: Tx, scope: CompanyScope, d: NewDocument): Promise<string> {
+  const row = await trx.insertInto('document').values(documentRow(scope, d)).returning('id').executeTakeFirstOrThrow();
   return row.id;
 }
 

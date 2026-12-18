@@ -50,7 +50,7 @@ test('a duplicate agent job enqueue makes one agent_call and one provider call',
     const boss = await startBoss({ connectionString: t.appUrl, schedule: false });
     await followUp.createQueues(boss);
     await extract.createQueues(boss);
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const payload = { orgId: a.orgId, caseId: a.caseId, version: 1 };
     const ids = [
       await withTenant(t.app, a.orgId, (trx) => extract.send(trx, payload)),

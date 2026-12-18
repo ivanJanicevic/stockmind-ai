@@ -20,7 +20,7 @@ import { toJsonb } from '../src/codec.js';
 import { insertDocument } from '../src/import/documents.js';
 import { migrator } from '../src/migrate.js';
 import type { OrgFixture } from '../src/repositories/index.js';
-import { withTenant } from '../src/tx.js';
+import { withAdmin, withTenant } from '../src/tx.js';
 
 // Pass as the `skip` option of a database test.
 export const SKIP_WITHOUT_DB: string | false = process.env.DATABASE_ADMIN_URL ? false : 'set DATABASE_ADMIN_URL to run the database tests';
@@ -97,16 +97,21 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 // Two organizations with the same shape of data, for isolation tests: each
 // has a user, company, bank account, location, supplier with an account, an
 // item, an invoice document, a draft receipt with one line and an AP case.
-// Written through withTenant, so it works with any login that may insert.
-export async function seedTwoOrgs(db: Db): Promise<{ a: OrgFixture; b: OrgFixture }> {
-  return { a: await seedOrg(db, 'a'), b: await seedOrg(db, 'b') };
+// The organization and the user are created as support (the app role may not
+// create either, 0010); everything else is written as the app role through
+// withTenant.
+export async function seedTwoOrgs(t: TestDatabase): Promise<{ a: OrgFixture; b: OrgFixture }> {
+  return { a: await seedOrg(t, 'a'), b: await seedOrg(t, 'b') };
 }
 
-async function seedOrg(db: Db, label: string): Promise<OrgFixture> {
+async function seedOrg(t: TestDatabase, label: string): Promise<OrgFixture> {
   const orgId = randomUUID();
-  return withTenant(db, orgId, async (trx) => {
+  const userId = await withAdmin(t.admin, async (trx) => {
     await trx.insertInto('organization').values({ id: orgId, name: `Agency ${label.toUpperCase()}`, kind: 'agency' }).execute();
-    const { id: userId } = await trx.insertInto('app_user').values({ email: `bookkeeper-${label}-${orgId}@example.test`, display_name: `Bookkeeper ${label}` }).returning('id').executeTakeFirstOrThrow();
+    const user = await trx.insertInto('app_user').values({ email: `bookkeeper-${label}-${orgId}@example.test`, display_name: `Bookkeeper ${label}` }).returning('id').executeTakeFirstOrThrow();
+    return user.id;
+  });
+  return withTenant(t.app, orgId, async (trx) => {
     await trx.insertInto('org_membership').values({ org_id: orgId, user_id: userId, role: 'bookkeeper' }).execute();
     const { id: companyId } = await trx.insertInto('company').values({ org_id: orgId, name: `Client ${label}`, pib: '100000012', vat_payer: true }).returning('id').executeTakeFirstOrThrow();
     const { id: companyBankAccountId } = await trx

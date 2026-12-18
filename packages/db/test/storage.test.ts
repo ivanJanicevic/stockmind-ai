@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { after, test } from 'node:test';
 
-import { DeleteObjectCommand, GetBucketVersioningCommand, GetObjectCommand, GetObjectLockConfigurationCommand, ListObjectVersionsCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetBucketVersioningCommand, GetObjectLockConfigurationCommand, ListObjectVersionsCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 
 import { documentKey } from '../src/import/documents.js';
 import { openDocument, storeDocument } from '../src/storage/documents.js';
@@ -84,7 +84,7 @@ test('a bad type or size is rejected with a clear message', () => {
 test('a repeat upload is a no-op that returns the existing document', { skip: SKIP_WITHOUT_STORAGE }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const text = `Racun F-${randomUUID()}`;
     const bytes = textPdf(text);
     const input = { orgId: a.orgId, companyId: a.companyId, bytes, kind: 'invoice', channel: 'upload', receivedBy: a.userId } as const;
@@ -112,7 +112,7 @@ test('a repeat upload is a no-op that returns the existing document', { skip: SK
 test('the app user can neither replace nor delete a stored object', { skip: SKIP_WITHOUT_STORAGE }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a } = await seedTwoOrgs(t.app);
+    const { a } = await seedTwoOrgs(t);
     const bytes = textPdf(`Racun F-${randomUUID()}`);
     const stored = await withTenant(t.app, a.orgId, (trx) => storeDocument(trx, { orgId: a.orgId, companyId: a.companyId, bytes, kind: 'invoice', channel: 'upload' }));
     const app = storage();
@@ -132,10 +132,15 @@ test('the app user can neither replace nor delete a stored object', { skip: SKIP
     await assert.rejects(app.client.send(new DeleteObjectCommand({ Bucket: app.bucket, Key })), status(403));
     await assert.rejects(app.client.send(new DeleteObjectCommand({ Bucket: app.bucket, Key, VersionId: original })), status(403));
 
-    // A plain put only adds a version: the original bytes stay.
+    // The row pins the version that was stored.
+    const pinned = await withTenant(t.app, a.orgId, (trx) => trx.selectFrom('document').select('storage_version').where('id', '=', stored.id).executeTakeFirstOrThrow());
+    assert.equal(pinned.storage_version, original);
+
+    // A plain put only adds a version: openDocument still returns the original bytes.
     await app.client.send(new PutObjectCommand({ Bucket: app.bucket, Key, Body: Buffer.from('%PDF-forged') }));
-    const kept = await root.client.send(new GetObjectCommand({ Bucket: root.bucket, Key, VersionId: original }));
-    assert.deepEqual(await readAll(kept.Body as Readable), bytes);
+    const opened = await withTenant(t.app, a.orgId, (trx) => openDocument(trx, stored.id));
+    assert.ok(opened);
+    assert.deepEqual(await readAll(opened.body), bytes);
   } finally {
     await t.drop();
   }
@@ -144,7 +149,7 @@ test('the app user can neither replace nor delete a stored object', { skip: SKIP
 test("tenant B gets not found for tenant A's document", { skip: SKIP_WITHOUT_STORAGE }, async () => {
   const t = await createTestDatabase();
   try {
-    const { a, b } = await seedTwoOrgs(t.app);
+    const { a, b } = await seedTwoOrgs(t);
     const stored = await withTenant(t.app, a.orgId, (trx) =>
       storeDocument(trx, { orgId: a.orgId, companyId: a.companyId, bytes: textPdf(`Racun F-${randomUUID()}`), kind: 'invoice', channel: 'upload' })
     );
