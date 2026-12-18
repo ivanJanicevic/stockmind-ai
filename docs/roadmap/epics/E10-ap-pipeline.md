@@ -69,6 +69,7 @@ This is the core of what agencies pay for and the heart of the prototype (`src/a
 | `ready` / `approved` | bookkeeper accepts in SEF | `accepted_in_sef` | human |
 | `ready` / `approved` / `accepted_in_sef` | added to payment batch | `in_payment_batch` | human |
 | `in_payment_batch` | batch marked paid | `paid` | human |
+| `in_payment_batch` | removed from its batch, dropped at export, or batch cancelled (E13-T1) | the state it was added from: `ready` / `approved` / `accepted_in_sef` | human |
 | any open state | SEF storno / full credit / manual close | `closed` | code / human |
 
 Rules: only `decide()` moves a case into `held`, `needs_approval` or `ready`, with one exception: an approver's explicit rejection moves a `needs_approval` case to `held` (recorded in `decision_log` with the approver as `decided_by`). Nothing moves a held case toward payment except a new match run on changed inputs. An approval can never act on a `held` case. An `accepted_in_sef` case is never re-matched; a changed input only records a warning event. The transition table is one module with a unit test per row, the way `decide()` is tested today in `test/ap.test.ts`.

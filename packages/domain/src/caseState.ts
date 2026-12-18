@@ -15,6 +15,12 @@
 // Added with E10-T6 (manual reading): fields entered for an invoice with no
 // confirmed receipt yet move needs_manual_reading → awaiting_receipt
 // (`invoice_awaiting_receipt`); matching needs the receipt.
+//
+// E13-T1 (payment batches): a case leaves a batch that is cancelled, or is
+// removed from one, back to the state it was added from. The table maps an
+// event to one state, so there is one event per payable state
+// (packages/domain/src/paymentBatch.ts RETURN_EVENT). Only a person removes,
+// cancels or exports a batch (the export drops a case that no longer passes).
 
 export type CaseState =
   | 'awaiting_receipt'
@@ -55,6 +61,9 @@ export type CaseEvent =
   | 'correction_linked' // corrected invoice / credit note linked (version + 1)
   | 'sef_accepted'
   | 'added_to_batch'
+  | 'removed_from_batch_to_ready' // removed, dropped at export, or its batch cancelled
+  | 'removed_from_batch_to_approved'
+  | 'removed_from_batch_to_accepted_in_sef'
   | 'batch_paid'
   | 'case_closed'; // SEF storno / full credit / manual close
 
@@ -87,7 +96,13 @@ export const CASE_TRANSITIONS: CaseTransitions = {
   ready: { ...inputChanged, sef_accepted: 'accepted_in_sef', added_to_batch: 'in_payment_batch', ...close },
   accepted_in_sef: { added_to_batch: 'in_payment_batch', ...close },
   rejected_in_sef: { correction_linked: 'matching', ...close },
-  in_payment_batch: { batch_paid: 'paid', ...close },
+  in_payment_batch: {
+    batch_paid: 'paid',
+    removed_from_batch_to_ready: 'ready',
+    removed_from_batch_to_approved: 'approved',
+    removed_from_batch_to_accepted_in_sef: 'accepted_in_sef',
+    ...close,
+  },
   paid: {},
   closed: {},
 };

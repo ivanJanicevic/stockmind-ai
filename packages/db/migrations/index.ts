@@ -24,6 +24,7 @@ import * as fixCheckResultUnique from './20261218_fix_check_result_unique.js';
 import * as e07t6PriceListProposal from './20261218_e07t6_price_list_proposal.js';
 import * as e10t5ClaimsExplanations from './20261218_e10t5_claims_explanations.js';
 import * as e10t4DecisionAmount from './20261218_e10t4_decision_amount.js';
+import * as e13t1PaymentBatches from './20261218_e13t1_payment_batches.js';
 
 export const migrations: Record<string, Migration> = {
   '0001_roles': roles,
@@ -45,4 +46,5 @@ export const migrations: Record<string, Migration> = {
   '20261218_e07t6_price_list_proposal': e07t6PriceListProposal,
   '20261218_e10t5_claims_explanations': e10t5ClaimsExplanations,
   '20261218_e10t4_decision_amount': e10t4DecisionAmount,
+  '20261218_e13t1_payment_batches': e13t1PaymentBatches,
 };

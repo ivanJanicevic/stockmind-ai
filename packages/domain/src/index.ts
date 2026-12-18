@@ -11,6 +11,7 @@ export * from './money.js';
 export * from './pairing.js';
 export * from './parsing.js';
 export * from './payments.js';
+export * from './paymentBatch.js';
 export * from './pdf.js';
 export * from './planning.js';
 export * from './policy.js';

@@ -63,7 +63,7 @@ function initialState(event: CaseEvent): CaseState {
   return next.state;
 }
 
-const lockCase = (trx: Tx, caseId: string) => trx.selectFrom('ap_case').selectAll().where('id', '=', caseId).forUpdate().executeTakeFirst();
+export const lockCase = (trx: Tx, caseId: string) => trx.selectFrom('ap_case').selectAll().where('id', '=', caseId).forUpdate().executeTakeFirst();
 
 // One pairing at a time per company, so an invoice and its receipt arriving
 // together can't both open a case.
@@ -547,6 +547,21 @@ function reasons(decision: Decision, checks: Check[], policy: Policy, amount: Mi
   return [];
 }
 
+// The approvals that count for a case version and amount: only the policy's
+// approvers, when it names any. Also used by the payment batch re-check.
+export const countingApprovals = (trx: Tx, caseId: string, version: number, amount: Minor, policy: Policy) =>
+  trx
+    .selectFrom('approval')
+    .select(['id', 'user_id'])
+    .where('case_id', '=', caseId)
+    .where('case_version', '=', version)
+    .where('decision', '=', 'approved')
+    .where('amount', '=', amount)
+    .$if(policy.approvers.length > 0, (q) => q.where('user_id', 'in', policy.approvers))
+    .orderBy('decided_at')
+    .orderBy('id')
+    .execute();
+
 // decide() on one match run, with the approvals recorded for this case
 // version and amount. From matching it always decides; from needs_approval
 // (approval.recorded) it can only grant the approval. A held case is never
@@ -588,18 +603,7 @@ export const decideCase = defineJob({
     const checks: Check[] = rows.map((r) => ({ name: r.name, ok: r.ok, blocking: r.blocking, detail: r.detail, impactRsd: r.impact, sources: sourceRefs(r.sources, `check_result ${r.id}`) }));
     const { policy, policyVersion } = input;
     const amount = input.invoice.doc.totalAmount.value;
-    // Only the policy's approvers count, when it names any.
-    const approvals = await trx
-      .selectFrom('approval')
-      .select(['id', 'user_id'])
-      .where('case_id', '=', c.id)
-      .where('case_version', '=', c.version)
-      .where('decision', '=', 'approved')
-      .where('amount', '=', amount)
-      .$if(policy.approvers.length > 0, (q) => q.where('user_id', 'in', policy.approvers))
-      .orderBy('decided_at')
-      .orderBy('id')
-      .execute();
+    const approvals = await countingApprovals(trx, c.id, c.version, amount, policy);
     // Agent errors never reach matching (they go to needs_manual_reading), so errors is empty.
     const decision = decide({ id: c.id, invoice: input.invoice.doc, ...(loaded.note ? { note: loaded.note } : {}), errors: [], checks, matchType: loaded.matchType }, policy, approvals.length ? [c.id] : []);
     if (!fromMatching && decision !== 'approved') return; // this approval doesn't cover the version, amount or approvers
