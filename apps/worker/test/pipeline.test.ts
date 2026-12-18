@@ -11,6 +11,8 @@ import { test } from 'node:test';
 
 import { sql } from 'kysely';
 
+import type { ClaimInput } from '../../../packages/agents/src/tasks/draft_claim.js';
+import type { ExplainHoldInput } from '../../../packages/agents/src/tasks/explain_hold.js';
 import type { DocumentInput } from '../../../packages/agents/src/tasks/shared.js';
 import type { InvoiceDoc, NoteDoc } from '../../../packages/domain/src/documents.js';
 import type { Minor } from '../../../packages/domain/src/money.js';
@@ -21,6 +23,7 @@ import { withTenant, type Tx } from '../../../packages/db/src/tx.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
 import { idealInvoice, idealNote } from '../../../test/ideal.js';
 import { matchCase, newMatchRun } from '../src/ap/cases.js';
+import { draftClaimJob } from '../src/ap/claims.js';
 import { approvalRecorded, documentReceived, priceListChanged, receiptConfirmed } from '../src/ap/events.js';
 import { extractInvoiceJob, extractNoteJob } from '../src/ap/extract.js';
 import { CODE_VERSION, configurePipeline, type Provider } from '../src/ap/seams.js';
@@ -41,13 +44,28 @@ const PINNED = {
 
 const DECIDED = ['held', 'needs_approval', 'ready', 'approved'];
 
-let providerCalls = 0;
+let providerCalls = 0; // reading calls only
+
+// The writing tasks of a hold (E10-T5): by default they fail closed like
+// NO_PROVIDER, so the reading tests are unchanged; the claim tests set an answer.
+type Writer = (task: 'draft_claim' | 'explain_hold', input: unknown) => unknown;
+let writer: Writer | null = null;
+let writerCalls = 0;
+// Invoice numbers whose reading the fake Invoice Clerk gets wrong (a quote not on the invoice).
+let misread = new Set<string>();
 
 // The recorded clerk answers: what a perfect Invoice / Receiving Clerk returns.
 const fakeProvider: Provider = async (task, input) => {
+  if (task.name === 'draft_claim' || task.name === 'explain_hold') {
+    writerCalls += 1;
+    if (!writer) return { ok: false, callId: '', raw: '', error: { kind: 'provider_unavailable', retryable: false, detail: 'no writer in this test' } };
+    const output = writer(task.name, input);
+    return { ok: true, output: output as never, raw: JSON.stringify(output), callId: `fake-writer-${writerCalls}`, model: 'fake', usage: { inputTokens: 0, outputTokens: 0 }, costMicros: 0 };
+  }
   providerCalls += 1;
   const { text } = input as DocumentInput;
-  const output = task.name === 'extract_invoice' ? idealInvoice(text) : idealNote(text);
+  let output: InvoiceDoc | NoteDoc = task.name === 'extract_invoice' ? idealInvoice(text) : idealNote(text);
+  if ('totalAmount' in output && misread.has(output.invoiceNumber.value)) output = { ...output, totalAmount: { ...output.totalAmount, quote: 'Za uplatu: nije pročitano' } };
   return { ok: true, output: output as never, raw: toJsonb(output), callId: `fake-${providerCalls}`, model: 'fake', usage: { inputTokens: 0, outputTokens: 0 }, costMicros: 0 };
 };
 
@@ -80,6 +98,13 @@ interface Run {
   count: (table: string) => Promise<number>;
   completed: (ids: (string | null)[]) => Promise<void>;
 }
+
+// The holds' explanation and claim jobs (sent with the decision) have all finished.
+const writersDone = (t: BossDatabase) =>
+  waitFor('the hold explanations and claims', async () => {
+    const { rows } = await sql<{ n: number }>`select count(*)::int as n from pgboss.job where name in ('case.explain_hold', 'case.draft_claim') and state::text in ('created', 'retry', 'active')`.execute(t.admin);
+    return rows[0]?.n === 0;
+  });
 
 // Seeds the documents, starts the worker and runs every pair to a decision.
 async function runDemo(t: BossDatabase): Promise<Run> {
@@ -122,6 +147,7 @@ async function runDemo(t: BossDatabase): Promise<Run> {
     for (const d of invoiceFirst) await confirmNote(trx, demo, d.note);
   });
   await waitFor('every case to be decided', async () => (await cases()).every((c) => DECIDED.includes(c.state)));
+  await writersDone(t);
   return { t, demo, tenant, cases, count, completed };
 }
 
@@ -136,7 +162,7 @@ test('the demo pairs go through reading, pairing, match and decide to the pinned
 
     // One provider call and one verified reading per document.
     assert.equal(providerCalls, 14);
-    const calls = await run.tenant((trx) => trx.selectFrom('agent_call').select(['status', 'attempts', 'subject_type']).execute());
+    const calls = await run.tenant((trx) => trx.selectFrom('agent_call').select(['status', 'attempts', 'subject_type']).where('subject_type', '=', 'document').execute());
     assert.equal(calls.length, 14);
     assert.ok(calls.every((c) => c.status === 'succeeded' && c.attempts === 1 && c.subject_type === 'document'));
     const extractions = await run.tenant((trx) => trx.selectFrom('extraction').select(['method', 'status']).execute());
@@ -308,6 +334,132 @@ test('an invoice that repeats a line code is matched and held, with a check row 
     assert.equal(log.decision, 'held');
     assert.equal(log.reasons.filter((r) => r.startsWith('price OPT-CC-025:')).length, 2);
   } finally {
+    await stopBoss();
+    await t.drop();
+  }
+});
+
+// ── E10-T5: claims and hold explanations ──────────────────────────────────
+
+// A writer that only repeats what it was given: the claim lists the failed
+// checks' details and signs with the signature it got; the explanation names
+// the failed checks. `invent` adds a figure from nowhere to that invoice's claim.
+const echoWriter =
+  (invent?: string): Writer =>
+  (task, input) => {
+    if (task === 'explain_hold') {
+      const i = input as ExplainHoldInput;
+      return { text: `Račun ${i.invoiceNo} čeka ispravku: ${i.failedChecks.map((c) => c.name).join(', ')}.`, checks: i.failedChecks.map((c) => c.name) };
+    }
+    const i = input as ClaimInput;
+    const details = (i.failedChecks as { detail: string }[]).map((c) => c.detail).join('\n');
+    const extra = invent && i.invoiceText.includes(invent) ? '\nRazlika iznosi 12.345,67 RSD.' : '';
+    return { subject: 'Reklamacija računa', body: `Poštovani,\n${details}${extra}\nMolimo ispravljen račun ili knjižno odobrenje.\n${i.signature}` };
+  };
+
+const HELD = Object.entries(PINNED)
+  .filter(([, d]) => d === 'held')
+  .map(([no]) => no)
+  .sort();
+
+async function writings(run: Run) {
+  return run.tenant(async (trx) => ({
+    claims: await trx
+      .selectFrom('claim')
+      .innerJoin('ap_case', 'ap_case.id', 'claim.case_id')
+      .select(['ap_case.invoice_no', 'claim.case_version', 'claim.status', 'claim.sent_at', 'claim.sent_by', 'claim.body', 'claim.sources'])
+      .execute(),
+    explanations: await trx
+      .selectFrom('hold_explanation')
+      .innerJoin('ap_case', 'ap_case.id', 'hold_explanation.case_id')
+      .select(['ap_case.invoice_no', 'hold_explanation.case_version', 'hold_explanation.checks', 'hold_explanation.sources'])
+      .execute(),
+    calls: await trx.selectFrom('agent_call').select(['task', 'subject_id', 'subject_version', 'error_kind', 'result']).where('subject_type', '=', 'ap_case').execute(),
+  }));
+}
+
+test('each held demo case gets one claim draft and one explanation per version, signed by the company and never sent', { skip: SKIP_WITHOUT_DB, timeout: 300_000 }, async () => {
+  const t = await createBossDatabase();
+  try {
+    writer = echoWriter();
+    writerCalls = 0;
+    const run = await runDemo(t);
+    const { demo } = run;
+    const company = await run.tenant((trx) => trx.selectFrom('company').select('name').where('id', '=', demo.companyId).executeTakeFirstOrThrow());
+
+    const first = await writings(run);
+    assert.deepEqual(first.claims.map((c) => c.invoice_no).sort(), HELD);
+    assert.deepEqual(first.explanations.map((e) => e.invoice_no).sort(), HELD);
+    assert.equal(writerCalls, HELD.length * 2);
+    for (const c of first.claims) {
+      assert.equal(c.case_version, 1);
+      // Drafted only: sending is a person's action (claim.sent_by / sent_at).
+      assert.deepEqual({ status: c.status, sent_at: c.sent_at, sent_by: c.sent_by }, { status: 'draft', sent_at: null, sent_by: null });
+      assert.ok(c.body.endsWith(`Računovodstvo, ${company.name}`), c.body);
+      assert.ok(c.sources.length > 3, `${c.invoice_no}: the documents, the supplier and the failed checks`);
+    }
+    for (const e of first.explanations) assert.ok(e.case_version === 1 && e.checks.length > 0 && e.sources.length > 0);
+
+    // The same claim job again, and the case held again on new inputs within
+    // its version: no second call, no second draft.
+    const priced = (await run.cases()).find((c) => c.invoice_no === 'F-OPT-2026-0931')!;
+    const ids = await run.tenant(async (trx) => {
+      const last = await trx.selectFrom('decision_log').select('match_run_id').where('case_id', '=', priced.id).executeTakeFirstOrThrow();
+      const again = await draftClaimJob.send(trx, { orgId: demo.orgId, caseId: priced.id, version: priced.version, runId: last.match_run_id! });
+      // Still above the agreed price (invoiced 79,00): held again.
+      await trx.updateTable('purchase_register_line').set({ unit_price: '75' }).where('invoice_no', '=', 'F-OPT-2026-0931').where('supplier_code', '=', 'OPT-CC-025').execute();
+      return [again, ...(await priceListChanged(trx, { orgId: demo.orgId, supplierId: priced.supplier_id! }))];
+    });
+    await run.completed(ids);
+    await waitFor('the case to be held again', async () => (await run.count('decision_log')) === 8);
+    await writersDone(t);
+
+    const after = await writings(run);
+    assert.equal(after.claims.length, HELD.length);
+    assert.equal(after.explanations.length, HELD.length);
+    assert.equal(writerCalls, HELD.length * 2);
+    // One explanation call and one claim call for the case, plus at most a skipped one.
+    assert.equal(after.calls.filter((c) => c.subject_id === priced.id && (c.result as { kind?: string } | null)?.kind !== 'skipped').length, 2);
+  } finally {
+    writer = null;
+    await stopBoss();
+    await t.drop();
+  }
+});
+
+test('no claim when our own reading failed verification; a claim with an unsourced figure is rejected', { skip: SKIP_WITHOUT_DB, timeout: 300_000 }, async () => {
+  const t = await createBossDatabase();
+  try {
+    writer = echoWriter('F-OPT-2026-0931');
+    misread = new Set(['F-MD-2026-55271']); // held anyway; now invoice_sources fails too
+    const run = await runDemo(t);
+    assert.deepEqual(await decisions(run), PINNED);
+    const { claims, explanations, calls } = await writings(run);
+    const byNo = new Map((await run.cases()).map((c) => [c.invoice_no, c.id]));
+
+    // Misread: the owner still gets an explanation; no claim call, no claim.
+    const misreadId = byNo.get('F-MD-2026-55271')!;
+    assert.ok(explanations.some((e) => e.invoice_no === 'F-MD-2026-55271' && e.checks.includes('invoice_sources')));
+    assert.equal(calls.filter((c) => c.subject_id === misreadId && c.task === 'draft_claim').length, 0);
+
+    // Unsourced figure: the call is recorded as failing verification, nothing is stored.
+    const inventedId = byNo.get('F-OPT-2026-0931')!;
+    assert.deepEqual(
+      calls.filter((c) => c.subject_id === inventedId && c.task === 'draft_claim').map((c) => c.error_kind),
+      ['verification_failed']
+    );
+    const rejected = await run.tenant((trx) => trx.selectFrom('domain_event').select('payload').where('type', '=', 'draft_claim.rejected').where('entity_id', '=', inventedId).execute());
+    assert.equal(rejected.length, 1);
+    assert.match(JSON.stringify(rejected[0]!.payload), /unsourced figures 12\.345,67/);
+
+    assert.deepEqual(
+      claims.map((c) => c.invoice_no).sort(),
+      HELD.filter((no) => no !== 'F-MD-2026-55271' && no !== 'F-OPT-2026-0931')
+    );
+    assert.equal(explanations.length, HELD.length);
+  } finally {
+    writer = null;
+    misread = new Set();
     await stopBoss();
     await t.drop();
   }

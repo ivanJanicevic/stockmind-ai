@@ -668,6 +668,20 @@ export interface ClaimTable {
   updated_at: CreatedAt;
 }
 
+// E10-T5: the owner's explanation of a hold, one per case version.
+export interface HoldExplanationTable {
+  id: Id;
+  org_id: string;
+  case_id: string;
+  case_version: number;
+  match_run_id: string;
+  text: string;
+  checks: string[];
+  sources: Json<SourceRef[]>; // never empty
+  agent_call_id: string;
+  created_at: CreatedAt;
+}
+
 export interface ApprovalTable {
   id: Id;
   org_id: string;
@@ -885,6 +899,7 @@ export interface Database {
   check_result: CheckResultTable;
   decision_log: DecisionLogTable;
   claim: ClaimTable;
+  hold_explanation: HoldExplanationTable;
   approval: ApprovalTable;
   sef_action: SefActionTable;
   payment_batch: PaymentBatchTable;

@@ -30,6 +30,7 @@ test('the registry has every task under its own name, versioned', () => {
     'analyst_stock',
     'digest',
     'draft_claim',
+    'explain_hold',
     'extract_invoice',
     'extract_note',
     'extract_price_list',

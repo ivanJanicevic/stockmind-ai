@@ -39,6 +39,14 @@ export interface DecidePayload {
   approvalId: string | null;
 }
 
+// A held case's decided match run, for the claim and the hold explanation (E10-T5).
+export interface HeldPayload {
+  orgId: string;
+  caseId: string;
+  version: number;
+  runId: string;
+}
+
 type Data = Record<string, unknown>;
 
 function record(data: unknown, job: string): Data {
@@ -100,4 +108,9 @@ export function parseDecide(data: unknown): DecidePayload {
     inputHash: d.inputHash,
     approvalId: idOrNull(d, 'approvalId', 'case.decide'),
   };
+}
+
+export function parseHeld(data: unknown, job: string): HeldPayload {
+  const d = record(data, job);
+  return { orgId: id(d, 'orgId', job), caseId: id(d, 'caseId', job), version: version(d, job), runId: id(d, 'runId', job) };
 }

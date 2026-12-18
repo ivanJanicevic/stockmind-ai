@@ -11,4 +11,5 @@ export * from './tasks/analyst_sales.js';
 export * from './tasks/analyst_margin.js';
 export * from './tasks/planner.js';
 export * from './tasks/draft_claim.js';
+export * from './tasks/explain_hold.js';
 export * from './tasks/digest.js';

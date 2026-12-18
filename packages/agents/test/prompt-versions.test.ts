@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { minor } from '../../domain/src/money.js';
 import { extractNote, promptHash, replay, TASKS, type AgentTask } from '../src/index.js';
 
 const NOTE = `PIB: 100000050
@@ -49,6 +50,11 @@ const FIXTURES: Inputs = {
     failedChecks: [{ name: 'price', detail: 'OPT-CC-025 invoiced at 79,00, agreed 75,00', atStake: 384 }],
     supplier: { naziv: 'Osvežavajuća Pića Trade d.o.o.', email: 'prodaja@primer.rs' },
   },
+  explain_hold: {
+    invoiceNo: 'R-2026-1',
+    supplier: 'Osvežavajuća Pića Trade d.o.o.',
+    failedChecks: [{ name: 'price OPT-CC-025', detail: 'OPT-CC-025 invoiced at 79,00, agreed 75,00', impactRsd: minor(38400n) }],
+  },
   digest: { items: new Map<string, unknown>([['F-1', { id: 'F-1', headline: 'Milk price up', rise: 120 }]]) },
 };
 
@@ -68,6 +74,7 @@ const PINNED: Record<string, string> = {
   'analyst_margin@1': '840ead29c920048ede2d7ffcb87ca068fad7eb62e02e4160b16150cefc7c0777',
   'planner@1': 'c5f4f2533aee157f7d3547d57eff5b80f377e37a70474523fc5b06df0c6f8add',
   'draft_claim@1': '2ca63f2d0166eea4fa145925b928d5711c9810ad4a03a7fcac7a626c97337cb1',
+  'explain_hold@1': UNPINNED, // TODO: no node_modules when this was added; replace with the hash the test prints
   'digest@1': '04ffbd88683bdd3aab038fd3dae4eccd2bb5811f13ad8496c3dab2a979c62d9e',
 };
 
