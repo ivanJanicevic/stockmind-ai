@@ -43,6 +43,10 @@ Last updated: 2026-12-18
 | E03-T5 Repositories | implemented | `roadmap/E03-T5-repositories` | `f74d035` | T1 | `loadDataset`, `loadMatchInputs` and `loadPlanningParams`, with tests against the pinned figures and all 7 cases. **Gaps:** `Product`, `Material`, `Supplier` and `PlanningParams` have no `source`, and `matchInvoice` / `replenishment` still cite files (a domain follow-up like step 0); `item`, `supplier_item` and `recipe_line` have no ordinal column; `receipt_adjustment` and per-item planning rows aren't loaded. |
 | E03-T6 Audit log and events | implemented | `roadmap/E03-T6-audit` | `f5babc2` | T1 | `audit()`, `recordEvent()`, `diff()`, `auditTrail()` / `eventHistory()`, and an empty `actionEndpoints` registry. A job actor is stored as `job`; `company_id` stays null. |
 
+| E03 integration | implemented | `roadmap/E03-integration` | `6b9d7cd` | T1 | T6 (`2c5d79c`) → T3 (`16f69fc`) → T5 (`8d4df5f`) → T4 (`f2b6d3d`) → T2 (`6b9d7cd`) merged. The only conflicts were in the repositories list. The isolation suite fits every repository entry. |
+| E03 schema fixes (migration 0010) | in progress | `roadmap/E03-schema-fixes` | | E03 integration | Approved 2026-12-18: lock down `app_user` (row-level security by membership, no writes by the app role); only owner/support may create an organization; pin the document's object version; `unique (org_id, company_id, sha256)` on documents. |
+| E03 domain refs follow-up | in progress | `roadmap/E03-domain-refs` | | E03 integration | `source` on `Product`, `Material`, `Component`, `Supplier` and `PlanningParams`; no file citations left in the domain. |
+
 **E03 merge note:** T3, T5 and T6 all add to the list in `repositories/index.ts`, so expect small conflicts there. Merge order: T1 → T6 → T3 → T5 → T4 → T2.
 
 ## Decisions taken
