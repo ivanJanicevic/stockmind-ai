@@ -17,13 +17,14 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { sql } from 'kysely';
 
-import { blockingFailures, decide, matchInvoice, type Check, type Decision } from '../../../../packages/domain/src/ap.js';
+import { blockingFailures, decide, matchInvoice, matchTwoWay, type Check, type Decision } from '../../../../packages/domain/src/ap.js';
 import { CASE_TRANSITIONS, transition, type CaseEvent, type CaseFrom, type CaseState } from '../../../../packages/domain/src/caseState.js';
 import type { InvoiceDoc } from '../../../../packages/domain/src/documents.js';
 import { sumMinor } from '../../../../packages/domain/src/money.js';
 import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
 import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
-import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
+import { loadMatchInputs, loadTwoWayInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
+import type { CaseMatchType } from '../../../../packages/db/src/schema.js';
 import { accountSeenOnInvoice } from '../../../../packages/db/src/repositories/suppliers.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
 import { casTransition } from '../casTransition.js';
@@ -100,12 +101,13 @@ async function createCase(
   trx: Tx,
   scope: { orgId: string; companyId: string },
   event: CaseEvent,
-  columns: { supplier_id?: string | null; invoice_document_id?: string; invoice_extraction_id?: string; invoice_no?: string; register_no?: string; amount?: InvoiceDoc['totalAmount']['value']; issue_date?: string | null; due_date?: string | null; receipt_id?: string; location_id?: string }
+  columns: { supplier_id?: string | null; invoice_document_id?: string; invoice_extraction_id?: string; invoice_no?: string; register_no?: string; amount?: InvoiceDoc['totalAmount']['value']; issue_date?: string | null; due_date?: string | null; receipt_id?: string; location_id?: string },
+  matchType: CaseMatchType = 'three_way'
 ): Promise<string> {
   const state = initialState(event);
   const { id } = await trx
     .insertInto('ap_case')
-    .values({ org_id: scope.orgId, company_id: scope.companyId, match_type: 'three_way', state, ...columns })
+    .values({ org_id: scope.orgId, company_id: scope.companyId, match_type: matchType, state, ...columns })
     .returning('id')
     .executeTakeFirstOrThrow();
   await recordEvent(trx, 'case.created', { entity: 'ap_case', id }, { event, state });
@@ -143,9 +145,17 @@ async function pairInvoice(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>
   // so decide() holds it, and no claim is drafted (E10-T5).
   const invoice = await invoiceReading(trx, p.extractionId);
   const columns = await invoiceColumns(trx, doc.company_id, doc.id, p.extractionId, invoice);
+  // A supplier marked two-way / recurring (rent, utilities) delivers nothing
+  // to receive: the invoice goes straight to matching against its recurring
+  // expense (E10-T3).
+  const supplier = columns.supplier_id ? await trx.selectFrom('supplier').select('match_type').where('id', '=', columns.supplier_id).executeTakeFirstOrThrow() : undefined;
+  if (supplier?.match_type === 'two_way_recurring') {
+    const caseId = await createCase(trx, scope, 'invoice_two_way', { ...columns, register_no: columns.invoice_no }, 'two_way_recurring');
+    await matchCase.send(trx, newMatchRun(p.orgId, caseId, 1));
+    return;
+  }
   const receiptId = await currentPairer().receiptForInvoice(trx, { companyId: doc.company_id, documentId: doc.id, supplierId: columns.supplier_id, invoice });
   if (!receiptId) {
-    // TODO(E10-T3): a supplier marked two-way / recurring goes straight to matching (invoice_two_way).
     await createCase(trx, scope, 'invoice_awaiting_receipt', { ...columns, register_no: columns.invoice_no });
     return;
   }
@@ -245,6 +255,21 @@ async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice'
 
 // ── case.match ─────────────────────────────────────────────────────────────
 
+// The inputs of a case by its match type, and the match that runs on them:
+// three-way against the receipt and agreed prices, two-way against the
+// supplier's recurring expense (no receipt, so no note for decide()).
+// TODO(E10-T3 follow-up): no_match_manual cases (a bookkeeper's decision with
+// a reason) need agreed rules for their checks and approval (E10-T4); until
+// then they load as three-way and fail without a receipt.
+async function caseInputs(trx: Tx, c: { id: string; match_type: CaseMatchType }) {
+  if (c.match_type === 'two_way_recurring') {
+    const input = await loadTwoWayInputs(trx, c.id);
+    return input && { input, note: undefined, matchType: 'two_way_recurring' as const, run: () => matchTwoWay(input) };
+  }
+  const input = await loadMatchInputs(trx, c.id);
+  return input && { input, note: input.receipt.doc, matchType: 'three_way' as const, run: () => matchInvoice(input) };
+}
+
 // Runs matchInvoice on the case's inputs and stores one check_result row per
 // check, numbered by its position in the run (ordinal): an invoice that
 // repeats a line code gives two checks with the same name. Started by pairing
@@ -263,8 +288,9 @@ export const matchCase = defineJob<MatchPayload>({
     const c = await lockCase(trx, p.caseId);
     if (!c || c.version !== p.version) return; // gone, or a newer invoice version has its own run
     if (!REMATCHABLE.includes(c.state)) return; // paid, closed, in SEF, waiting … (see REMATCHABLE)
-    const input = await loadMatchInputs(trx, c.id);
-    if (!input) return;
+    const loaded = await caseInputs(trx, c);
+    if (!loaded) return;
+    const { input } = loaded;
     const { policy_version: policyVersion } = await trx.selectFrom('company').select('policy_version').where('id', '=', c.company_id).executeTakeFirstOrThrow();
     const inputHash = sha256(toJsonb(input));
 
@@ -274,7 +300,7 @@ export const matchCase = defineJob<MatchPayload>({
       await casTransition(trx, c.id, c.state, c.version, 'input_changed');
     }
 
-    const checks = matchInvoice(input);
+    const checks = loaded.run();
     // A new account on the invoice waits for a person (E07-T2); the case stays held on bank_account.
     if (c.supplier_id && checks.some((x) => x.name === 'bank_account' && !x.ok)) await accountSeenOnInvoice(trx, c.supplier_id, input);
     await trx
@@ -345,8 +371,9 @@ export const decideCase = defineJob({
       .limit(1)
       .executeTakeFirst();
     if (latest?.match_run_id !== p.runId) return; // a newer run decides
-    const input = await loadMatchInputs(trx, c.id);
-    if (!input) return;
+    const loaded = await caseInputs(trx, c);
+    if (!loaded) return;
+    const { input } = loaded;
 
     const rows = await trx.selectFrom('check_result').selectAll().where('match_run_id', '=', p.runId).where('case_id', '=', c.id).orderBy('ordinal').orderBy('created_at').orderBy('id').execute();
     const checks: Check[] = rows.map((r) => ({ name: r.name, ok: r.ok, blocking: r.blocking, detail: r.detail, impactRsd: r.impact, sources: sourceRefs(r.sources, `check_result ${r.id}`) }));
@@ -361,7 +388,7 @@ export const decideCase = defineJob({
       .orderBy('id')
       .execute();
     // Agent errors never reach matching (they go to needs_manual_reading), so errors is empty.
-    const decision = decide({ id: c.id, invoice: input.invoice.doc, note: input.receipt.doc, errors: [], checks }, input.policy, approvals.length ? [c.id] : []);
+    const decision = decide({ id: c.id, invoice: input.invoice.doc, ...(loaded.note ? { note: loaded.note } : {}), errors: [], checks, matchType: loaded.matchType }, input.policy, approvals.length ? [c.id] : []);
     if (!fromMatching && decision !== 'approved') return; // this approval doesn't cover the version or amount
 
     if (fromMatching) await casTransition(trx, c.id, 'matching', c.version, DECIDE_EVENT[decision === 'approved' ? 'needs_approval' : decision]);

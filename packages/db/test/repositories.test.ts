@@ -57,6 +57,7 @@ const isMasterRow = (ref: SourceRef, table: string) =>
 // A fixture-file ref ("nabavne_cene.csv:45", "dobavljaci.json"); \b also
 // catches a file name followed by a note.
 const isFileRef = (ref: SourceRef) => ref.locator.kind === 'row' && /\.(csv|json)\b/.test(ref.locator.table);
+const HISTORY_CHECKS = new Set(['bank_account_changed', 'duplicate_invoice', 'duplicate_amount', 'already_paid']);
 const contact = (s: Supplier | undefined) => s && { naziv: s.naziv, pib: s.pib, racun: s.racun, email: s.email, telefon: s.telefon };
 
 describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, () => {
@@ -226,7 +227,12 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
       assert.deepEqual(contact(fromDb.supplier), contact(s), `case ${c.id} supplier`);
       assert.deepEqual(fromDb.payer, { naziv: master.platilac.naziv, pib: master.platilac.pib, racun: master.platilac.racun });
       assert.deepEqual(fromDb.policy, POLICY);
-      assert.deepEqual(strip(matchInvoice(fromDb)), strip(matchInvoice(fromFiles)), `case ${c.id} checks`);
+      // The E10-T3 history checks run on database inputs only (the files have
+      // no other cases, payments or account statuses); on the demo they pass.
+      const dbChecks = matchInvoice(fromDb);
+      const history = dbChecks.filter((x) => HISTORY_CHECKS.has(x.name));
+      assert.deepEqual(history.map((x) => [x.name, x.ok]), [['bank_account_changed', true], ['duplicate_invoice', true], ['already_paid', true]], `case ${c.id} history checks`);
+      assert.deepEqual(strip(dbChecks.filter((x) => !HISTORY_CHECKS.has(x.name))), strip(matchInvoice(fromFiles)), `case ${c.id} checks`);
     }
 
     const failed = (ref: string) => blockingFailures({ checks: matchInvoice(inputs.get(ref)!) }).map((x) => [x.name, toRsdNumber(x.impactRsd)]);

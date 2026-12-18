@@ -10,7 +10,8 @@ import type { Tx } from '../tx.js';
 import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
 import { itemRepositories } from './items.registry.js';
-import { loadMatchInputs } from './matchInputs.js';
+import { loadMatchInputs, loadTwoWayInputs } from './matchInputs.js';
+import { loadMissingDocuments } from './missingDocuments.js';
 import { loadPlanningParams } from './planning.js';
 import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
 import { confirmSupplierAccount, createSupplier, listSupplierAccounts, listSuppliers, proposeSupplierAccount, rejectSupplierAccount, updateSupplier } from './suppliers.js';
@@ -18,6 +19,7 @@ import { confirmSupplierAccount, createSupplier, listSupplierAccounts, listSuppl
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
+export * from './missingDocuments.js';
 export * from './planning.js';
 export * from './priceLists.js';
 export * from './suppliers.js';
@@ -58,6 +60,9 @@ export const repositories: RepositoryEntry[] = [
   ...itemRepositories,
   { name: 'loadDataset', kind: 'read', run: (trx, t) => loadDataset(trx, t.companyId, t.locationId, '2026-01-01', '2026-12-31') },
   { name: 'loadMatchInputs', kind: 'read', run: (trx, t) => loadMatchInputs(trx, t.caseId) },
+  // E10-T3: the other org's case or company isn't visible.
+  { name: 'loadTwoWayInputs', kind: 'read', run: (trx, t) => loadTwoWayInputs(trx, t.caseId) },
+  { name: 'loadMissingDocuments', kind: 'read', run: (trx, t) => loadMissingDocuments(trx, t.companyId, { from: '2026-01-01', to: '2026-12-31', asOf: '2026-12-31', afterDays: 0 }) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
   // priceLists.ts and import/priceLists.ts (E07-T3). The other org's
   // supplier, price list or company isn't visible, so each write is rejected
