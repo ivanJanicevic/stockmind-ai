@@ -34,7 +34,7 @@ Last updated: 2026-12-18
 | [E02-T1](epics/E02-agent-runtime.md#e02-t1--agentruntime-interface-and-task-registry) `AgentRuntime` interface | implemented | `roadmap/E02-T1-agent-runtime` | `462e8d6` | T2 | Interface only, with one module per task in `packages/agents`. `parse(raw, input)` also takes the input, a change from the brief. |
 
 | E01 integration | implemented | `roadmap/E01-integration` | `55df73c` | T5 | All E01 task branches and E02-T1 merged, in the order T5 → T3 (`7d3625c`) → T6 (`bc2f348`) → T4 (`30d39da`) → E02-T1 (`55df73c`). `moneyJson` now also prints sources through `formatRef`, so one function builds every JSON payload (agent messages, the figure guard, the dashboard). Not yet checked with tests or a typecheck. |
-| E03 step 0: rows carry their own `SourceRef` | in progress | `roadmap/E03-step0-row-sources` | | integration | See [plans/E03-plan.md](plans/E03-plan.md). |
+| E03 step 0: rows carry their own `SourceRef` | implemented | `roadmap/E03-step0-row-sources` | `2208771` | integration | `Sale`, `Purchase` and `Cost` each carry their own `source`; `spanRef(rows)` builds span citations; `Sale.paymentMethod` is `card` or `cash`. New tests cover the card 313.710 / cash 219.410 totals and the `spanRef` output. `line` is kept for sort tie-breaks, and `ap.ts` still uses `ref(FILES.purchases, x.line)`. See [plans/E03-plan.md](plans/E03-plan.md). |
 
 ## Decisions taken
 
