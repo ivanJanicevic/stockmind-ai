@@ -574,6 +574,16 @@ export interface ApCaseTable {
   state_changed_at: CreatedAt;
 }
 
+// The second and later receipts of a case (E10-T2); ap_case.receipt_id is the first.
+export interface ApCaseReceiptTable {
+  id: Id;
+  org_id: string;
+  case_id: string;
+  receipt_id: string;
+  ordinal: number; // 2, 3, … in the order the invoice cites them
+  created_at: CreatedAt;
+}
+
 export interface ApCaseRevisionTable {
   id: Id;
   org_id: string;
@@ -851,6 +861,7 @@ export interface Database {
   receipt_adjustment: ReceiptAdjustmentTable;
 
   ap_case: ApCaseTable;
+  ap_case_receipt: ApCaseReceiptTable;
   ap_case_revision: ApCaseRevisionTable;
   check_result: CheckResultTable;
   decision_log: DecisionLogTable;

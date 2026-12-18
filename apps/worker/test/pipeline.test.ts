@@ -1,8 +1,8 @@
 // E10-T1 acceptance: the AP pipeline on the seeded demo tenant, end to end.
 // The seed holds only the 14 documents and their text layers; a fake provider
-// answers as the recorded clerks (test/ideal.ts), a test pairer stands in for
-// E10-T2 (pairs by the demo's file names, like the prototype's loadCases), and
-// the test plays the café staff who confirm each receipt from its reading.
+// answers as the recorded clerks (test/ideal.ts), the real pairing (E10-T2:
+// supplier PIB + delivery-note number, ap/pairing.ts) pairs the documents,
+// and the test plays the café staff who confirm each receipt from its reading.
 // Three pairs have their receipt confirmed before the invoice is read, four
 // after, so both pairing paths run.
 
@@ -23,7 +23,7 @@ import { idealInvoice, idealNote } from '../../../test/ideal.js';
 import { matchCase, newMatchRun } from '../src/ap/cases.js';
 import { approvalRecorded, documentReceived, priceListChanged, receiptConfirmed } from '../src/ap/events.js';
 import { extractInvoiceJob, extractNoteJob } from '../src/ap/extract.js';
-import { CODE_VERSION, configurePipeline, type Pairer, type Provider } from '../src/ap/seams.js';
+import { CODE_VERSION, configurePipeline, type Provider } from '../src/ap/seams.js';
 import { startBoss, stopBoss } from '../src/boss.js';
 import { JOBS, startWorker } from '../src/index.js';
 import { createBossDatabase, jobCount, jobState, SKIP_WITHOUT_DB, waitFor, type BossDatabase } from './helpers.js';
@@ -50,26 +50,6 @@ const fakeProvider: Provider = async (task, input) => {
   const output = task.name === 'extract_invoice' ? idealInvoice(text) : idealNote(text);
   return { ok: true, output: output as never, raw: toJsonb(output), callId: `fake-${providerCalls}`, model: 'fake', usage: { inputTokens: 0, outputTokens: 0 }, costMicros: 0 };
 };
-
-function demoPairer(documents: DemoTenant['documents']): Pairer {
-  const noteOf = new Map([...documents.values()].map((d) => [d.invoice, d.note]));
-  const invoiceOf = new Map([...documents.values()].map((d) => [d.note, d.invoice]));
-  return {
-    async receiptForInvoice(trx, { documentId }) {
-      const note = noteOf.get(documentId);
-      if (!note) return null;
-      const r = await trx.selectFrom('receipt').select('id').where('delivery_note_document_id', '=', note).where('status', '=', 'confirmed').executeTakeFirst();
-      return r?.id ?? null;
-    },
-    async caseForReceipt(trx, { receiptId }) {
-      const r = await trx.selectFrom('receipt').select('delivery_note_document_id').where('id', '=', receiptId).executeTakeFirstOrThrow();
-      const invoice = r.delivery_note_document_id ? invoiceOf.get(r.delivery_note_document_id) : undefined;
-      if (!invoice) return null;
-      const c = await trx.selectFrom('ap_case').select('id').where('invoice_document_id', '=', invoice).executeTakeFirst();
-      return c?.id ?? null;
-    },
-  };
-}
 
 // The staff confirm what the note's reading says arrived.
 async function confirmNote(trx: Tx, demo: DemoTenant, noteDocumentId: string): Promise<string> {
@@ -106,7 +86,6 @@ async function runDemo(t: BossDatabase): Promise<Run> {
   const demo = await seedDemo(t.app, t.admin, { readings: false });
   configurePipeline({
     provider: fakeProvider,
-    pairer: demoPairer(demo.documents),
     // Object storage is covered by packages/db/test/storage.test.ts; here only the pipeline.
     storeOutput: async (orgId, callId, attempt) => ({ key: `org/${orgId}/agent_call/${callId}/${attempt}`, version: 'v1' }),
   });
