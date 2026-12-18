@@ -56,6 +56,7 @@ This is the core of what agencies pay for and the heart of the prototype (`src/a
 | `awaiting_pairing` | bookkeeper confirms pair | `matching` | human |
 | any reading step | agent terminal error / budget exceeded | `needs_manual_reading` | code |
 | `needs_manual_reading` | bookkeeper enters fields | `matching` | human |
+| `needs_manual_reading` | bookkeeper enters invoice fields, no confirmed receipt yet | `awaiting_receipt` | human |
 | `matching` | `decide()` = held | `held` | code |
 | `matching` | `decide()` = needs_approval | `needs_approval` | code |
 | `matching` | `decide()` = ready | `ready` | code |

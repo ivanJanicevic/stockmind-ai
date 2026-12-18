@@ -67,6 +67,21 @@ export async function correctionLinked(trx: Tx, { orgId, caseId, documentId }: O
   return extractInvoiceJob.send(trx, { orgId, documentId, correctsCaseId: c.id });
 }
 
+// A person entered a document's fields by hand (enterReading, E10-T6). An
+// invoice reading goes to case.pair like an agent's: it opens the case, or
+// replaces the reading of the case that has the document (a re-read), or,
+// with correctsCaseId, is that case's corrected invoice. A delivery note's
+// reading starts nothing: staff confirm the receipt from it (E09-T3), and
+// receiptConfirmed pairs it. Returns the job id, or null.
+export async function readingEntered(
+  trx: Tx,
+  { orgId, documentId, extractionId, kind, correctsCaseId }: Org & { documentId: string; extractionId: string; kind: 'invoice' | 'delivery_note'; correctsCaseId: string | null }
+): Promise<string | null> {
+  await recordEvent(trx, 'reading.entered', { entity: 'document', id: documentId }, { extractionId, kind, correctsCaseId });
+  if (kind !== 'invoice') return null;
+  return pairCase.send(trx, { orgId, side: 'invoice', documentId, extractionId, correctsCaseId });
+}
+
 // An approver recorded an approval (the approval row is in this transaction):
 // decide again on the case's last match run. Returns the job id, or null when
 // there is nothing to decide. An approval never acts on a held case. A

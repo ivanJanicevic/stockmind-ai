@@ -138,10 +138,13 @@ async function latestExtraction(trx: Tx, documentId: string, kind: ExtractionKin
 }
 
 // The text layer joined back exactly as it was stored (import/documents.ts).
+// '' when the document has none: only a reading entered by hand (E10-T6) gets
+// here without one, and its quotes then fail invoice_sources / note_sources,
+// so the case is held (fail closed).
 async function documentText(trx: Tx, documentId: string): Promise<string> {
   const rows = await trx.selectFrom('document_text').select(['layer', 'text']).where('document_id', '=', documentId).orderBy('line_no').execute();
   const layer = LAYERS.find((l) => rows.some((r) => r.layer === l));
-  if (!layer) throw new Error(`document ${documentId} has no text layer`);
+  if (!layer) return '';
   return rows
     .filter((r) => r.layer === layer)
     .map((r) => r.text)

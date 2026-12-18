@@ -10,8 +10,8 @@
 //   parsed            extraction (verified, or failed with its problems) → next step
 //   retryable error   the job retries (pg-boss backoff), at most retry.limit times
 //   terminal error,   no extraction; the invoice's case goes to
-//   budget, retries   needs_manual_reading (fail closed)
-//   used up
+//   budget, retries   needs_manual_reading (fail closed), where the
+//   used up           bookkeeper enters the fields (manualReading.ts)
 
 import { promptHash } from '../../../../packages/agents/src/prompt.js';
 import type { AgentErrorKind, AgentResult, AgentRunContext, AgentTask } from '../../../../packages/agents/src/runtime.js';
@@ -172,7 +172,7 @@ export const extractNoteJob = defineAgentJob<ExtractNotePayload, Reading<NoteDoc
   handler: async (trx, p, reading, { callId }, loaded) => {
     if (!reading.ok || !loaded.input) {
       if (!reading.ok) await readingFailed(trx, p.documentId, callId, extractNote.name, reading);
-      // TODO(E09-T3 / E10-T6): staff enter the receipt by hand.
+      // Staff enter the note's fields by hand (enterReading, E10-T6), then the receipt (E09-T3).
       return;
     }
     const problems = verifyNote(reading.value, loaded.input.text);

@@ -128,13 +128,14 @@ async function pairInvoice(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>
   const doc = await trx.selectFrom('document').select(['id', 'company_id']).where('id', '=', p.documentId).executeTakeFirstOrThrow();
   await lockPairing(trx, doc.company_id);
   if (p.correctsCaseId) return linkCorrection(trx, p, p.correctsCaseId);
-  // One case per invoice document. TODO(E10-T6): a person's re-read replaces the reading of an existing case.
-  if (await trx.selectFrom('ap_case').select('id').where('invoice_document_id', '=', doc.id).executeTakeFirst()) return;
+  // One case per invoice document: a later reading of it is a re-read.
+  const existing = await trx.selectFrom('ap_case').selectAll().where('invoice_document_id', '=', doc.id).forUpdate().executeTakeFirst();
+  if (existing) return rereadCase(trx, p, existing);
   const scope = { orgId: p.orgId, companyId: doc.company_id };
 
   if (p.extractionId === null) {
-    // The agent couldn't read it (terminal error, budget): fail closed.
-    // TODO(E10-T6): the bookkeeper enters the fields (fields_entered → matching).
+    // The agent couldn't read it (terminal error, budget): fail closed. The
+    // bookkeeper enters the fields (enterReading, E10-T6), see rereadCase.
     await createCase(trx, scope, 'reading_failed', { invoice_document_id: doc.id });
     return;
   }
@@ -187,6 +188,82 @@ async function pairReceipt(trx: Tx, p: Extract<PairPayload, { side: 'receipt' }>
   });
 }
 
+// States in which a person's reading replaces the case's invoice reading:
+// before matching, and those a changed input re-matches from. A case in SEF,
+// in a payment batch, paid or closed keeps its reading.
+const REREADABLE: CaseState[] = ['needs_manual_reading', 'awaiting_receipt', 'awaiting_pairing', ...REMATCHABLE];
+
+type CaseRow = NonNullable<Awaited<ReturnType<typeof lockCase>>>;
+
+// A new reading of an invoice document a case already has (E10-T6). Only a
+// person's reading (method 'manual', enterReading in manualReading.ts)
+// replaces it: an agent reads a document once, so a repeated agent reading or
+// pair job changes nothing. The case gets the entered invoice and goes on:
+//   needs_manual_reading,  paired with its confirmed receipt if there is one
+//   awaiting_receipt       (fields_entered / document_paired → matching),
+//                          else awaiting_receipt
+//   awaiting_pairing       waits for the person who pairs it (E10-T2)
+//   matching and decided   matched again (case.match: input_changed)
+// Entered readings go through the same checks: invoice_sources verifies them
+// against the text layer like an agent's.
+async function rereadCase(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>, c: CaseRow): Promise<void> {
+  if (p.extractionId === null || p.extractionId === c.invoice_extraction_id) return;
+  const e = await trx.selectFrom('extraction').select('method').where('id', '=', p.extractionId).executeTakeFirstOrThrow();
+  if (e.method !== 'manual') return;
+  const subject = { entity: 'ap_case', id: c.id };
+  if (!REREADABLE.includes(c.state)) {
+    await recordEvent(trx, 'reading.not_applied', subject, { extractionId: p.extractionId, reason: `case is ${c.state}` });
+    return;
+  }
+  const invoice = await invoiceReading(trx, p.extractionId);
+  const read = await invoiceColumns(trx, c.company_id, p.documentId, p.extractionId, invoice);
+  // A corrected invoice keeps its supplier and the original's agreed lines (linkCorrection).
+  const columns = {
+    ...read,
+    supplier_id: c.corrects_invoice_no ? c.supplier_id : read.supplier_id,
+    register_no: c.corrects_invoice_no ? c.register_no : read.invoice_no,
+  };
+  await recordEvent(trx, 'case.reading_entered', subject, { extractionId: p.extractionId, previous: c.invoice_extraction_id });
+
+  if (c.state === 'awaiting_pairing') {
+    await trx.updateTable('ap_case').set(columns).where('id', '=', c.id).execute();
+    return;
+  }
+  if (REMATCHABLE.includes(c.state)) {
+    await trx.updateTable('ap_case').set(columns).where('id', '=', c.id).execute();
+    await matchCase.send(trx, newMatchRun(p.orgId, c.id, c.version));
+    return;
+  }
+
+  // needs_manual_reading or awaiting_receipt: the case has no receipt yet.
+  const receiptId = await currentPairer().receiptForInvoice(trx, { companyId: c.company_id, documentId: p.documentId, supplierId: columns.supplier_id, invoice });
+  if (!receiptId) {
+    await trx.updateTable('ap_case').set(columns).where('id', '=', c.id).execute();
+    if (c.state === 'needs_manual_reading') await casTransition(trx, c.id, c.state, c.version, 'invoice_awaiting_receipt');
+    return;
+  }
+  const receipt = await trx.selectFrom('receipt').select(['id', 'status', 'location_id']).where('id', '=', receiptId).executeTakeFirstOrThrow();
+  if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
+  // While the invoice couldn't be read its receipt opened a case of its own
+  // (awaiting_invoice): the receipt moves to this case and that one closes.
+  const waiting = await trx
+    .selectFrom('ap_case')
+    .select(['id', 'version'])
+    .where('receipt_id', '=', receipt.id)
+    .where('state', '=', 'awaiting_invoice')
+    .where('id', '<>', c.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (waiting) {
+    await casTransition(trx, waiting.id, 'awaiting_invoice', waiting.version, 'case_closed');
+    await trx.updateTable('ap_case').set({ receipt_id: null, state_reason: `receipt paired with case ${c.id}, whose invoice was entered by hand` }).where('id', '=', waiting.id).execute();
+  }
+  // TODO(E10-T2): a receipt already paired with another invoice goes to manual pairing.
+  await trx.updateTable('ap_case').set({ ...columns, receipt_id: receipt.id, location_id: receipt.location_id }).where('id', '=', c.id).execute();
+  const next = await casTransition(trx, c.id, c.state, c.version, c.state === 'needs_manual_reading' ? 'fields_entered' : 'document_paired');
+  await matchCase.send(trx, newMatchRun(p.orgId, c.id, next.version));
+}
+
 // A corrected invoice for a held case or one rejected in SEF (decided
 // 2026-12-18, as in the prototype): the earlier version goes to
 // ap_case_revision, the case gets the new invoice and version + 1, and is
@@ -200,8 +277,9 @@ async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice'
     return;
   }
   if (p.extractionId === null) {
-    // A failed reading never aborts: the case stays held / rejected_in_sef with the earlier version.
-    // TODO(E10-T6): the bookkeeper enters the corrected invoice's fields.
+    // A failed reading never aborts: the case stays held / rejected_in_sef with
+    // the earlier version until the bookkeeper enters the corrected invoice's
+    // fields (enterReading with correctsCaseId, E10-T6), which links it here.
     await recordEvent(trx, 'correction.unread', subject, { documentId: p.documentId });
     return;
   }

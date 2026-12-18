@@ -11,6 +11,10 @@
 //   (`correction_linked` → `matching`, version + 1);
 // - an `accepted_in_sef` case is not re-matched on `input_changed`: there is
 //   no such row; the pipeline only records a warning event.
+//
+// Added with E10-T6 (manual reading): fields entered for an invoice with no
+// confirmed receipt yet move needs_manual_reading → awaiting_receipt
+// (`invoice_awaiting_receipt`); matching needs the receipt.
 
 export type CaseState =
   | 'awaiting_receipt'
@@ -70,7 +74,7 @@ export const CASE_TRANSITIONS: CaseTransitions = {
   awaiting_receipt: { document_paired: 'matching', pairing_ambiguous: 'awaiting_pairing', ...close },
   awaiting_invoice: { document_paired: 'matching', pairing_ambiguous: 'awaiting_pairing', ...close },
   awaiting_pairing: { pair_confirmed: 'matching', ...close },
-  needs_manual_reading: { fields_entered: 'matching', ...close },
+  needs_manual_reading: { fields_entered: 'matching', invoice_awaiting_receipt: 'awaiting_receipt', ...close },
   matching: {
     decide_held: 'held',
     decide_needs_approval: 'needs_approval',

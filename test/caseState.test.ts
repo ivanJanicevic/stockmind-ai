@@ -32,6 +32,7 @@ const ROWS: [CaseFrom, CaseEvent, CaseState][] = [
   ['awaiting_pairing', 'pair_confirmed', 'matching'],
   ['new', 'reading_failed', 'needs_manual_reading'],
   ['needs_manual_reading', 'fields_entered', 'matching'],
+  ['needs_manual_reading', 'invoice_awaiting_receipt', 'awaiting_receipt'],
   ['matching', 'decide_held', 'held'],
   ['matching', 'decide_needs_approval', 'needs_approval'],
   ['matching', 'decide_ready', 'ready'],
