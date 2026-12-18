@@ -12,6 +12,7 @@
 import { sql } from 'kysely';
 
 import { transition, type CaseEvent, type CaseState } from '../../../packages/domain/src/caseState.js';
+import { recordEvent } from '../../../packages/db/src/audit.js';
 import type { Tx } from '../../../packages/db/src/tx.js';
 
 export class CaseTransitionError extends Error {
@@ -47,6 +48,6 @@ export async function casTransition(
     .returning(['state', 'version'])
     .executeTakeFirst();
   if (!row) throw new CaseTransitionError(`case ${caseId} is no longer ${expectedState} at version ${expectedVersion}`, 'stale');
-  // TODO(E03-T6): recordEvent(trx, …) for the transition, in this transaction.
+  await recordEvent(trx, 'case.transitioned', { entity: 'ap_case', id: caseId }, { from: expectedState, event, to: row.state, version: row.version });
   return row;
 }

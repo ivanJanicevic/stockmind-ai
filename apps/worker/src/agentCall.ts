@@ -60,6 +60,9 @@ export interface ProviderResult<O> {
 
 export type Provider<O> = (call: AgentCallSpec & { callId: string; attempt: number }) => Promise<ProviderResult<O>>;
 
+// An agent job's provider: `input` is what the job's load step read (void without one).
+export type CallProvider<O, I = void> = (call: AgentCallSpec & { callId: string; attempt: number }, input: I) => Promise<ProviderResult<O>>;
+
 export type StoreOutput = (orgId: string, callId: string, attempt: number, raw: string) => Promise<StoredAgentOutput>;
 
 export type AgentCallOutcome = { status: 'recorded'; callId: string } | { status: 'duplicate'; callId: string };
@@ -170,30 +173,36 @@ export async function callAgent<O>(
   });
 }
 
-export interface AgentJobSpec<P extends JobPayload, O> extends QueueSpec<P> {
-  agent: (payload: P) => AgentCallSpec;
-  provider: Provider<O>;
+export interface AgentJobSpec<P extends JobPayload, O, I = void> extends QueueSpec<P> {
+  // Optional: reads what the call needs (the model input) in its own short
+  // transaction, before the reservation. Its result goes to agent, provider
+  // and handler; payloads stay ids only.
+  load?: (trx: Tx, payload: P) => Promise<I>;
+  agent: (payload: P, input: I) => AgentCallSpec;
+  provider: CallProvider<O, I>;
   storeOutput?: StoreOutput; // default: object storage (storeAgentOutput)
   // Step 3, after processed_job was claimed: store what the output means and
   // send the next (orchestrator) job with its send(trx, …).
-  handler: (trx: Tx, payload: P, output: O, job: JobContext & { callId: string }) => Promise<void>;
+  handler: (trx: Tx, payload: P, output: O, job: JobContext & { callId: string }, input: I) => Promise<void>;
 }
 
 // An agent job: like defineJob, but its handler runs in step 3 of callAgent.
-export function defineAgentJob<P extends JobPayload, O>(spec: AgentJobSpec<P, O>): JobDef<P> {
+export function defineAgentJob<P extends JobPayload, O, I = void>(spec: AgentJobSpec<P, O, I>): JobDef<P> {
   return queueDef(spec, (db, job) => runAgentJob(db, spec, job));
 }
 
-async function runAgentJob<P extends JobPayload, O>(db: Db, spec: AgentJobSpec<P, O>, job: Job<unknown>): Promise<void> {
+async function runAgentJob<P extends JobPayload, O, I>(db: Db, spec: AgentJobSpec<P, O, I>, job: Job<unknown>): Promise<void> {
   const payload = spec.parse(job.data);
+  const load = spec.load;
+  const input = load ? await withTenant(db, payload.orgId, (trx) => load(trx, payload)) : (undefined as I);
   await callAgent(
     db,
     payload.orgId,
-    spec.agent(payload),
-    spec.provider,
+    spec.agent(payload, input),
+    (call) => spec.provider(call, input),
     async (trx, output, callId) => {
       if (!(await claimJob(trx, spec.name, spec.key(payload), payload.orgId, job.id))) return;
-      await spec.handler(trx, payload, output, { jobId: job.id, retryCount: job.retryCount, callId });
+      await spec.handler(trx, payload, output, { jobId: job.id, retryCount: job.retryCount, callId }, input);
     },
     { staleAfterSeconds: spec.expireInSeconds, ...(spec.storeOutput && { storeOutput: spec.storeOutput }) }
   );
