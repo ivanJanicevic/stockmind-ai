@@ -257,6 +257,33 @@ export interface SupplierItemTable extends Versioned {
   created_at: CreatedAt;
 }
 
+export type ItemMappingStatus = 'open' | 'confirmed' | 'rejected';
+export type MappingConfidence = 'high' | 'medium' | 'low';
+
+// A supplier line waiting for an item (migration 20261218_e07t4).
+export interface ItemMappingProposalTable {
+  id: Id;
+  org_id: string;
+  company_id: string;
+  supplier_id: string;
+  supplier_code: string | null;
+  supplier_name: string;
+  unit: string;
+  line_text: string;
+  source: Json<SourceRef>;
+  candidate_supplier_item_id: string | null;
+  proposed_item_id: string | null;
+  confidence: MappingConfidence | null;
+  quote: string | null;
+  agent_call_id: string | null;
+  status: Defaulted<ItemMappingStatus>;
+  item_id: string | null;
+  supplier_item_id: string | null;
+  decided_by: string | null;
+  decided_at: InstantOrNull;
+  created_at: CreatedAt;
+}
+
 export interface PriceListTable extends Versioned {
   id: Id;
   org_id: string;
@@ -796,6 +823,7 @@ export interface Database {
   supplier_bank_account: SupplierBankAccountTable;
   item: ItemTable;
   supplier_item: SupplierItemTable;
+  item_mapping_proposal: ItemMappingProposalTable;
   price_list: PriceListTable;
   price_list_line: PriceListLineTable;
   product: ProductTable;

@@ -16,6 +16,7 @@ import * as posAnalytics from './0008_pos_analytics.js';
 import * as grantsTriggers from './0009_grants_triggers.js';
 import * as hardening from './0010_hardening.js';
 import * as e02t4AgentOutput from './20261218_e02t4_agent_output.js';
+import * as e07t4ItemMappingProposal from './20261218_e07t4_item_mapping_proposal.js';
 
 export const migrations: Record<string, Migration> = {
   '0001_roles': roles,
@@ -29,4 +30,5 @@ export const migrations: Record<string, Migration> = {
   '0009_grants_triggers': grantsTriggers,
   '0010_hardening': hardening,
   '20261218_e02t4_agent_output': e02t4AgentOutput,
+  '20261218_e07t4_item_mapping_proposal': e07t4ItemMappingProposal,
 };

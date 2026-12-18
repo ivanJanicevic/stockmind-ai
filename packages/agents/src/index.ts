@@ -4,6 +4,7 @@ export * from './prompt.js';
 export * from './tasks/shared.js';
 export * from './tasks/extract_invoice.js';
 export * from './tasks/extract_note.js';
+export * from './tasks/map_items.js';
 export * from './tasks/analyst_stock.js';
 export * from './tasks/analyst_sales.js';
 export * from './tasks/analyst_margin.js';

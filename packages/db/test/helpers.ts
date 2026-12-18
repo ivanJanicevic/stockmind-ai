@@ -96,7 +96,8 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 
 // Two organizations with the same shape of data, for isolation tests: each
 // has a user, company, bank account, location, supplier with an account, an
-// item, an invoice document, a draft receipt with one line and an AP case.
+// item with a supplier item, an open item mapping proposal, an invoice
+// document, a draft receipt with one line and an AP case.
 // The organization and the user are created as support (the app role may not
 // create either, 0010); everything else is written as the app role through
 // withTenant.
@@ -129,6 +130,25 @@ async function seedOrg(t: TestDatabase, label: string): Promise<OrgFixture> {
     const { id: itemId } = await trx
       .insertInto('item')
       .values({ org_id: orgId, company_id: companyId, code: 'beans', name: 'Espresso beans 1 kg', unit: 'kom', recipe_unit: 'g', recipe_factor: new Decimal(1000), valid_from: '2026-01-01' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const { id: supplierItemId } = await trx
+      .insertInto('supplier_item')
+      .values({ org_id: orgId, supplier_id: supplierId, item_id: itemId, supplier_code: 'ZP-ESP-1000', supplier_name: 'Espresso beans 1 kg', unit: 'kom', valid_from: '2026-01-01' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const { id: itemProposalId } = await trx
+      .insertInto('item_mapping_proposal')
+      .values({
+        org_id: orgId,
+        company_id: companyId,
+        supplier_id: supplierId,
+        supplier_code: 'ZP-SUG-1',
+        supplier_name: 'Sugar sticks 5 g',
+        unit: 'kut',
+        line_text: '2. ZP-SUG-1 Sugar sticks 5 g kut 2',
+        source: toJsonb<SourceRef>({ locator: { kind: 'line', n: 2 } }),
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
     const documentId = await insertDocument(trx, { orgId, companyId }, {
@@ -165,7 +185,7 @@ async function seedOrg(t: TestDatabase, label: string): Promise<OrgFixture> {
       .values({ org_id: orgId, company_id: companyId, location_id: locationId, supplier_id: supplierId, match_type: 'three_way', state: 'matching', invoice_document_id: documentId, receipt_id: receiptId, invoice_no: 'F-1', register_no: 'F-1' })
       .returning('id')
       .executeTakeFirstOrThrow();
-    return { orgId, userId, companyId, companyBankAccountId, locationId, supplierId, supplierBankAccountId, itemId, documentId, receiptId, receiptLineId, caseId };
+    return { orgId, userId, companyId, companyBankAccountId, locationId, supplierId, supplierBankAccountId, itemId, supplierItemId, itemProposalId, documentId, receiptId, receiptLineId, caseId };
   });
 }
 

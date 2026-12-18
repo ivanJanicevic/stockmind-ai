@@ -7,11 +7,13 @@ import { digest } from './tasks/digest.js';
 import { draftClaim } from './tasks/draft_claim.js';
 import { extractInvoice } from './tasks/extract_invoice.js';
 import { extractNote } from './tasks/extract_note.js';
+import { mapItems } from './tasks/map_items.js';
 import { planner } from './tasks/planner.js';
 
 export const TASKS = {
   extract_invoice: extractInvoice,
   extract_note: extractNote,
+  map_items: mapItems,
   analyst_stock: analystStock,
   analyst_sales: analystSales,
   analyst_margin: analystMargin,

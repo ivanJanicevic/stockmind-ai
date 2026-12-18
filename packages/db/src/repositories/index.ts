@@ -7,10 +7,12 @@ import { auditTrail, eventHistory } from '../audit.js';
 import type { Tx } from '../tx.js';
 import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
+import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
 import { loadPlanningParams } from './planning.js';
 
 export * from './dataset.js';
+export * from './items.js';
 export * from './matchInputs.js';
 export * from './planning.js';
 
@@ -24,6 +26,8 @@ export interface OrgFixture {
   supplierId: string;
   supplierBankAccountId: string;
   itemId: string;
+  supplierItemId: string;
+  itemProposalId: string; // an open item_mapping_proposal
   documentId: string;
   receiptId: string;
   receiptLineId: string;
@@ -45,6 +49,7 @@ export const repositories: RepositoryEntry[] = [
   { name: 'auditTrail', kind: 'read', run: (trx, t) => auditTrail(trx, { entity: 'ap_case', id: t.caseId }) },
   { name: 'eventHistory', kind: 'read', run: (trx, t) => eventHistory(trx, { entity: 'ap_case', id: t.caseId }) },
   ...documentRepositories,
+  ...itemRepositories,
   { name: 'loadDataset', kind: 'read', run: (trx, t) => loadDataset(trx, t.companyId, t.locationId, '2026-01-01', '2026-12-31') },
   { name: 'loadMatchInputs', kind: 'read', run: (trx, t) => loadMatchInputs(trx, t.caseId) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
