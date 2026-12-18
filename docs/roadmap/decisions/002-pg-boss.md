@@ -1,6 +1,6 @@
 # ADR 002: Job queue on Postgres (pg-boss)
 
-**Status:** proposed · **Epic:** [E03](../epics/E03-data-platform-pipeline.md)
+**Status:** accepted (2026-12-18) · **Epic:** [E03](../epics/E03-data-platform-pipeline.md)
 
 ## Context
 The batch run becomes event-driven jobs: document received → extract → verify → match → decide, plus schedules. Jobs must be:

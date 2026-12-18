@@ -1,6 +1,6 @@
 # E03 implementation plan: data platform and pipeline
 
-**Status:** draft, waiting on the decisions below · **Epic:** [E03](../epics/E03-data-platform-pipeline.md) · **Starts from:** `roadmap/E01-integration` (see [progress](../progress.md))
+**Status:** decisions D1–D10 accepted as recommended (2026-12-18) · **Epic:** [E03](../epics/E03-data-platform-pipeline.md) · **Starts from:** `roadmap/E01-integration` (see [progress](../progress.md))
 
 ## Prerequisites
 
@@ -14,7 +14,7 @@
 
    Without this step, rows loaded from the database can't cite database rows.
 
-## Decisions needed (recommendations in bold)
+## Decisions (accepted 2026-12-18; the accepted option is in bold)
 
 | # | Decision | Recommendation | Reason |
 |---|---|---|---|

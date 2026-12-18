@@ -43,6 +43,9 @@ Last updated: 2026-12-18
 | 2026-12-02 | [ADR 003](decisions/003-agent-runtime-and-mozaik.md) accepted (our own `AgentRuntime`; Mozaik optional). |
 | 2026-12-02 | [ADR 004](decisions/004-money-types.md) accepted (integer para plus decimals). |
 | 2026-12-02 | npm workspaces, not pnpm. |
+| 2026-12-18 | [ADR 002](decisions/002-pg-boss.md) accepted (pg-boss). |
+| 2026-12-18 | [ADR 007](decisions/007-migrations.md) accepted (Kysely with its Migrator). |
+| 2026-12-18 | E03 decisions D1–D10 accepted as recommended ([plan](plans/E03-plan.md)). |
 
 ## Next up
 
