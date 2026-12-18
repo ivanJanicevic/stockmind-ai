@@ -11,7 +11,8 @@ import type { Tx } from '../tx.js';
 import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
 import { itemRepositories } from './items.registry.js';
-import { loadMatchInputs } from './matchInputs.js';
+import { loadMatchInputs, loadTwoWayInputs } from './matchInputs.js';
+import { loadMissingDocuments } from './missingDocuments.js';
 import { addCaseReceipts, caseReceiptIds, freeReceipts, openInvoiceCases, pairingCandidates, receiptsWithNoteNo, receiptUse } from './pairing.js';
 import { loadPlanningParams } from './planning.js';
 import { companyPolicy, replayDecisions, updateCompanyPolicy } from './policy.js';
@@ -22,6 +23,7 @@ import { loadPriceListText, recordPriceListProposal } from './priceListProposals
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
+export * from './missingDocuments.js';
 export * from './pairing.js';
 export * from './planning.js';
 export * from './policy.js';
@@ -75,6 +77,9 @@ export const repositories: RepositoryEntry[] = [
   { name: 'openInvoiceCases', kind: 'read', run: (trx, t) => openInvoiceCases(trx, t.companyId, '100000029', ['awaiting_receipt', 'awaiting_pairing']) },
   { name: 'pairingCandidates', kind: 'read', run: (trx, t) => pairingCandidates(trx, t.caseId) },
   { name: 'addCaseReceipts', kind: 'write', run: (trx, t) => addCaseReceipts(trx, t.orgId, t.caseId, [t.receiptId]) },
+  // E10-T3: the other org's case or company isn't visible.
+  { name: 'loadTwoWayInputs', kind: 'read', run: (trx, t) => loadTwoWayInputs(trx, t.caseId) },
+  { name: 'loadMissingDocuments', kind: 'read', run: (trx, t) => loadMissingDocuments(trx, t.companyId, { from: '2026-01-01', to: '2026-12-31', asOf: '2026-12-31', afterDays: 0 }) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
   // policy.ts (E10-T4). The other org's company isn't visible, so the update
   // is rejected before it writes anything.

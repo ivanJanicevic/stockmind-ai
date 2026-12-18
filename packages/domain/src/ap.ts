@@ -3,7 +3,8 @@
 // All of this is deterministic; the clerk agents only read the documents.
 
 import type { Purchase } from './dataset.js';
-import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
+import { historyChecks, recurringAmountCheck, type ApHistory, type RecurringExpense } from './apChecks.js';
+import { verifyInvoice, verifyNote, type InvoiceDoc, type InvoiceLine, type NoteDoc } from './documents.js';
 import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, Decimal, type Minor, type VatRounding } from './money.js';
 import { sameNoteRefs } from './pairing.js';
 import { compact } from './parsing.js';
@@ -158,6 +159,30 @@ export interface MatchInput {
   masterRef: SourceRef;
   payer: Master['platilac']; // the paying company; not used by any check yet
   policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerance' | 'amountTolerancePara' | 'vatRounding' | 'blockingWarnings'>;
+  // Other invoices, paid batches and the printed account's record (E10-T3):
+  // the database loader always gives it; the prototype's file inputs don't,
+  // so its checks (bank_account_changed, duplicate_invoice, duplicate_amount,
+  // already_paid) only run on the database.
+  history?: ApHistory;
+}
+
+// How an AP case is matched (ap_case.match_type). no_match_manual (a
+// bookkeeper decided there is nothing to match, with a reason) is not built.
+// TODO(E10-T3 follow-up): which checks a no_match_manual case gets and
+// whether it always needs an approval is a decision for E10-T4's policy.
+export type MatchType = 'three_way' | 'two_way_recurring';
+
+// The inputs of a two-way case: an invoice with no delivery (rent,
+// utilities; the supplier is marked two_way_recurring) against the
+// supplier's recurring expenses valid on the issue date.
+export interface TwoWayInput {
+  invoice: { doc: InvoiceDoc; text: string; ref: SourceRef };
+  recurring: RecurringExpense[];
+  recurringRef: SourceRef; // the recurring_expense table, cited when there is none
+  supplier: Supplier | undefined;
+  masterRef: SourceRef;
+  history: ApHistory;
+  policy: Pick<Policy, 'amountTolerancePara' | 'vatRounding' | 'blockingWarnings'>;
 }
 
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -165,7 +190,43 @@ const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : 
 
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
-export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
+const check = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true): Check => ({ name, ok, blocking, detail, impactRsd, sources });
+
+// A warning the policy upgrades (blockingWarnings) is blocking; nothing turns
+// a blocking check into a warning.
+const upgraded = (c: Check, policy: Pick<Policy, 'blockingWarnings'>): Check =>
+  !c.blocking && (policy.blockingWarnings as readonly string[]).includes(c.name.split(' ')[0]!) ? { ...c, blocking: true } : c;
+
+// The checks a three-way and a two-way match share.
+function supplierChecks(inv: InvoiceDoc, invSrc: SourceRef, supplier: Supplier | undefined, masterRef: SourceRef): Check[] {
+  return [
+    check('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, supplier?.source ?? masterRef]),
+    check(
+      'bank_account',
+      !!supplier && validateAccount(inv.supplierAccount.value) && normalizeAccount(inv.supplierAccount.value) === normalizeAccount(supplier.racun),
+      supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
+      [invSrc, supplier?.accountSource ?? masterRef]
+    ),
+  ];
+}
+
+const dueDateCheck = (inv: InvoiceDoc, invSrc: SourceRef) => check('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
+
+function lineTotalCheck(line: InvoiceLine, invSrc: SourceRef, policy: Pick<Policy, 'amountTolerancePara' | 'vatRounding'>): Check | undefined {
+  const expected = lineTotal(line, policy.vatRounding);
+  if (absMinor(minor(expected - line.lineTotal)) <= policy.amountTolerancePara) return undefined;
+  return check(`line_total ${line.code}`, false, `${line.code} ${line.name}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
+}
+
+// Per-line rounding: the printed line totals must add up to the total. Per
+// document: the total is recomputed per VAT rate (money.ts, OQ-24).
+function invoiceTotalCheck(inv: InvoiceDoc, invSrc: SourceRef, policy: Pick<Policy, 'amountTolerancePara' | 'vatRounding'>): Check {
+  const vat = policy.vatRounding;
+  const sum = vat.scope === 'line' ? sumMinor(inv.lines.map((l) => l.lineTotal)) : documentTotal(inv.lines, vat);
+  return check('invoice_total', absMinor(minor(sum - inv.totalAmount.value)) <= policy.amountTolerancePara, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
+}
+
+export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy, history }: MatchInput): Check[] {
   const inv = invoice.doc;
   const note = receipt.doc;
   const invSrc = invoice.ref;
@@ -173,11 +234,9 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
   const several = receipts.length > 1;
   const noteSrcs = receipts.map((r) => r.ref);
   const checks: Check[] = [];
-  // A warning the policy upgrades (blockingWarnings) is added as blocking;
-  // nothing turns a blocking check into a warning.
-  const upgraded = (name: string) => (policy.blockingWarnings as readonly string[]).includes(name.split(' ')[0]!);
-  const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) =>
-    checks.push({ name, ok, blocking: blocking || upgraded(name), detail, impactRsd, sources });
+  // Every check goes through the policy's blocking upgrade.
+  const push = (...cs: Check[]) => checks.push(...cs.map((c) => upgraded(c, policy)));
+  const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) => push(check(name, ok, detail, sources, impactRsd, blocking));
   const vat = policy.vatRounding;
   // A line's own tolerance wins over the company's.
   const toleranceOf = (p: PriceLine): PriceTolerance => p.tolerance ?? policy.priceTolerance;
@@ -187,13 +246,7 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
   add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
   add('note_sources', !noteProblems.length, noteProblems.join('; ') || `every extracted value matches a quote in the delivery note${several ? 's' : ''}`, noteSrcs);
 
-  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, supplier?.source ?? masterRef]);
-  add(
-    'bank_account',
-    !!supplier && validateAccount(inv.supplierAccount.value) && normalizeAccount(inv.supplierAccount.value) === normalizeAccount(supplier.racun),
-    supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
-    [invSrc, supplier?.accountSource ?? masterRef]
-  );
+  push(...supplierChecks(inv, invSrc, supplier, masterRef));
   const notePibs = receipts.map((r) => r.doc.supplierPib.value);
   add('same_supplier', notePibs.every((pib) => compact(pib) === compact(inv.supplierPib.value)), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${notePibs.join(', ')}`, [invSrc, ...noteSrcs]);
   // Several receipts: the invoice must cite exactly their note numbers (pairing.ts).
@@ -223,7 +276,7 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
     const dates = receipts.map((r) => r.doc.deliveryDate.value);
     add('delivery_date', dates.every((d) => d === received), `delivery note${several ? 's' : ''} dated ${dates.join(', ')}, received ${received} in the purchase register`, [...noteSrcs, register[0]!.source]);
   }
-  add('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
+  push(dueDateCheck(inv, invSrc));
 
   for (const line of inv.lines) {
     // The first line with the code on each receipt; several receipts add up.
@@ -253,7 +306,8 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
       add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in ${agreedIn}`, lineRef);
     } else if (withinTolerance(agreed.price, line.unitPrice, toleranceOf(agreed))) {
       if (!agreed.price.eq(line.unitPrice)) {
-        add(`price ${line.code}`, true, `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT), within tolerance`, lineRef, ZERO, false);
+        // price_tolerance (E10-T3): a difference within the policy's tolerance passes, shown as a note.
+        add(`price_tolerance ${line.code}`, true, `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT), within tolerance`, lineRef, ZERO, false);
       }
     } else {
       add(
@@ -269,10 +323,8 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
       add(`vat_rate ${line.code}`, false, `${label}: invoiced VAT ${line.vatRate}%, ${fromList ? 'price list' : 'register'} ${agreed.vatRate}%`, lineRef);
     }
 
-    const expected = lineTotal(line, vat);
-    if (absMinor(minor(expected - line.lineTotal)) > policy.amountTolerancePara) {
-      add(`line_total ${line.code}`, false, `${label}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
-    }
+    const total = lineTotalCheck(line, invSrc, policy);
+    if (total) push(total);
 
     // Each receipt's lot against that receipt's delivery date.
     for (const d of deliveries) {
@@ -295,11 +347,30 @@ export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, 
     }
   }
 
-  // Per-line rounding: the printed line totals must add up to the total. Per
-  // document: the total is recomputed per VAT rate (money.ts, OQ-24).
-  const sum = vat.scope === 'line' ? sumMinor(inv.lines.map((l) => l.lineTotal)) : documentTotal(inv.lines, vat);
-  add('invoice_total', absMinor(minor(sum - inv.totalAmount.value)) <= policy.amountTolerancePara, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
+  push(invoiceTotalCheck(inv, invSrc, policy));
+  if (history) push(...historyChecks(inv, invSrc, supplier, masterRef, history));
   return checks;
+}
+
+// The two-way match of an invoice with no delivery: the reading, the
+// supplier and its account, the dates and totals, the recurring amount, and
+// the invoice's history. Lines aren't matched against anything (no receipt,
+// no price list).
+export function matchTwoWay({ invoice, recurring, recurringRef, supplier, masterRef, history, policy }: TwoWayInput): Check[] {
+  const inv = invoice.doc;
+  const invSrc = invoice.ref;
+  const problems = verifyInvoice(inv, invoice.text);
+  const checks: Check[] = [check('invoice_sources', !problems.length, problems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc])];
+  checks.push(...supplierChecks(inv, invSrc, supplier, masterRef));
+  checks.push(dueDateCheck(inv, invSrc));
+  for (const line of inv.lines) {
+    const total = lineTotalCheck(line, invSrc, policy);
+    if (total) checks.push(total);
+  }
+  checks.push(invoiceTotalCheck(inv, invSrc, policy));
+  checks.push(recurringAmountCheck(inv, invSrc, recurring, recurringRef));
+  checks.push(...historyChecks(inv, invSrc, supplier, masterRef, history));
+  return checks.map((c) => upgraded(c, policy));
 }
 
 // Agreed lines in the purchase register for one invoice number.
@@ -320,9 +391,15 @@ export function decideOn(checks: readonly Check[], amountRsd: Minor | null, poli
 
 // An approval names an invoice number (upper case) or a case id. It only
 // releases invoices the policy sends to approval; it never overrides a failed
-// check or an agent error.
-export function decide(c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'>, policy: Pick<Policy, 'approvalLimitRsd' | 'approvalBelowLimit'>, approvals: readonly string[] = []): Decision {
-  if (!c.invoice || !c.note || c.errors.length > 0) return 'held';
+// check or an agent error. A three-way case needs its delivery note; a
+// two-way case has none and needs a passing recurring_amount check instead.
+export function decide(
+  c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'> & { matchType?: MatchType },
+  policy: Pick<Policy, 'approvalLimitRsd' | 'approvalBelowLimit'>,
+  approvals: readonly string[] = []
+): Decision {
+  const basis = c.matchType === 'two_way_recurring' ? c.checks.some((x) => x.name === 'recurring_amount' && x.ok) : !!c.note;
+  if (!c.invoice || !basis || c.errors.length > 0) return 'held';
   return decideOn(c.checks, c.invoice.totalAmount.value, policy, approvals.includes(c.invoice.invoiceNumber.value.toUpperCase()) || approvals.includes(c.id));
 }
 

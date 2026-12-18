@@ -102,7 +102,7 @@ test('within tolerance the price check passes and shows the difference; a line o
   const input = case04();
   const lenient = { ...input, priceLines: input.priceLines.map((p) => (p.supplierCode === 'OPT-CC-025' ? { ...p, tolerance: { pct: 50 } } : p)) };
   assert.deepEqual(failed(lenient), []);
-  const info = matchInvoice(lenient).find((x) => x.name === 'price OPT-CC-025')!;
+  const info = matchInvoice(lenient).find((x) => x.name === 'price_tolerance OPT-CC-025')!;
   assert.deepEqual([info.ok, info.blocking, toRsdNumber(info.impactRsd)], [true, false, 0]);
   assert.match(info.detail, /agreed 72,00 .*within tolerance/);
 

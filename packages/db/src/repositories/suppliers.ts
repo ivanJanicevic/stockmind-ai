@@ -171,16 +171,21 @@ export async function proposeSupplierAccount(trx: Tx, actor: Actor, a: NewSuppli
 
 // Called by the match job: the account printed on the invoice, when the
 // supplier doesn't have it yet, becomes a pending account citing the invoice.
-// Valid from the delivery date, the day the match looks accounts up on. An
-// account that fails mod 97 is not recorded (the bank_account check already
-// fails on it). Returns the row, or null when nothing was recorded.
-export async function accountSeenOnInvoice(trx: Tx, supplierId: string, input: Pick<MatchInput, 'invoice' | 'receipt'>): Promise<SupplierAccountRow | null> {
+// Valid from the delivery date, the day the match looks accounts up on (the
+// issue date for a two-way case, which has no receipt). An account that
+// fails mod 97 is not recorded (the bank_account check already fails on it).
+// Returns the row, or null when nothing was recorded.
+export async function accountSeenOnInvoice(
+  trx: Tx,
+  supplierId: string,
+  input: { invoice: Pick<MatchInput['invoice'], 'doc' | 'ref'>; receipt?: Pick<MatchInput['receipt'], 'doc'> }
+): Promise<SupplierAccountRow | null> {
   const printed = input.invoice.doc.supplierAccount;
   if (!validateAccount(printed.value)) return null;
   return proposeSupplierAccount(trx, { system: 'case.match' }, {
     supplierId,
     account: printed.value,
-    validFrom: input.receipt.doc.deliveryDate.value,
+    validFrom: input.receipt?.doc.deliveryDate.value ?? input.invoice.doc.issueDate.value,
     source: { ...input.invoice.ref, quote: printed.quote },
   });
 }

@@ -24,12 +24,22 @@
 //   payer      the company and its default confirmed account;
 //   policy     the company's policy in force (companyPolicy, policy.ts:
 //              DEFAULT_POLICY when none is stored), and policyVersion its
-//              company.policy_version, read in the same query.
+//              company.policy_version, read in the same query;
+//   history    (E10-T3, historyOf) the same supplier's invoices in cases
+//              whose invoice document arrived earlier, the payment orders in
+//              paid batches, and the record of the account the invoice
+//              prints. Only the rows a check would flag are kept, so an
+//              unrelated invoice arriving doesn't change the input hash.
 // null when the case isn't visible.
+//
+// loadTwoWayInputs: the same for a two_way_recurring case (no receipt, no
+// price lines), with the supplier's recurring_expense rows valid on the
+// invoice's issue date.
 
 import { sql } from 'kysely';
 
-import type { MatchInput, Policy, ReceiptInput, Supplier } from '../../../domain/src/ap.js';
+import type { MatchInput, Policy, ReceiptInput, Supplier, TwoWayInput } from '../../../domain/src/ap.js';
+import { accountOnRecord, isDuplicateCandidate, isPaidAs, type ApHistory, type OtherInvoice, type RecurringExpense } from '../../../domain/src/apChecks.js';
 import type { InvoiceDoc, NoteDoc, NoteLine } from '../../../domain/src/documents.js';
 import { compact } from '../../../domain/src/parsing.js';
 import { priceLinesOn } from '../../../domain/src/priceLists.js';
@@ -43,7 +53,10 @@ import { purchaseOf } from './dataset.js';
 import { priceListLinesOn } from './priceLists.js';
 import { companyPolicy } from './policy.js';
 
-export type LoadedMatchInput = MatchInput & { policy: Policy; policyVersion: number };
+export type LoadedMatchInput = MatchInput & { policy: Policy; policyVersion: number; history: ApHistory };
+export type LoadedTwoWayInput = TwoWayInput & { policy: Policy; policyVersion: number };
+
+const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 const LAYERS: TextLayer[] = ['ubl', 'pdf_text', 'ocr']; // the first one a document has is the one it was read from
 
@@ -54,13 +67,7 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
   if (!c.invoice_document_id) throw new Error(`${where} has no invoice document`);
   if (!c.receipt_id) throw new Error(`${where} has no receipt`);
 
-  const invoiceRow = c.invoice_extraction_id
-    ? await trx.selectFrom('extraction').select(['document_id', 'payload_kind', 'payload']).where('id', '=', c.invoice_extraction_id).executeTakeFirst()
-    : await latestExtraction(trx, c.invoice_document_id, 'invoice');
-  if (!invoiceRow || invoiceRow.payload_kind !== 'invoice' || invoiceRow.document_id !== c.invoice_document_id) {
-    throw new Error(`${where} has no invoice extraction of its invoice document`);
-  }
-  const invoiceDoc = invoiceRow.payload as InvoiceDoc;
+  const invoiceDoc = await invoiceReadingOf(trx, { ...c, invoice_document_id: c.invoice_document_id }, where);
 
   const { input: receipt, deliveryDate: day } = await receiptInput(trx, where, c.receipt_id);
   // One invoice for several partial deliveries (E10-T2): the case's later
@@ -85,6 +92,7 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
           .execute()
       ).map(purchaseOf);
 
+  const history = await historyOf(trx, { ...c, invoice_document_id: c.invoice_document_id }, invoiceDoc, supplier?.id);
   const company = await trx.selectFrom('company').select(['name', 'pib']).where('id', '=', c.company_id).executeTakeFirstOrThrow();
   const { policy, version: policyVersion } = (await companyPolicy(trx, c.company_id))!;
   const payerAccount = await trx
@@ -109,6 +117,7 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
     payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
     policy,
     policyVersion,
+    history,
   };
 }
 
@@ -145,6 +154,119 @@ async function receiptInput(trx: Tx, where: string, receiptId: string): Promise<
     input: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
     deliveryDate: receipt.delivery_date,
   };
+}
+
+// A two-way case: the invoice against the supplier's recurring expenses
+// valid on its issue date (also the day the supplier and its account are
+// looked up on). An issue date that isn't a day finds no supplier, so the
+// case holds on known_supplier.
+export async function loadTwoWayInputs(trx: Tx, caseId: string): Promise<LoadedTwoWayInput | null> {
+  const c = await trx.selectFrom('ap_case').selectAll().where('id', '=', caseId).executeTakeFirst();
+  if (!c) return null;
+  const where = `ap_case ${caseId}`;
+  if (c.match_type !== 'two_way_recurring') throw new Error(`${where} is not a two-way case`);
+  if (!c.invoice_document_id) throw new Error(`${where} has no invoice document`);
+  const docId = c.invoice_document_id;
+  const invoiceDoc = await invoiceReadingOf(trx, { ...c, invoice_document_id: docId }, where);
+  const day = invoiceDoc.issueDate.value;
+  const supplier = isDay(day) ? await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day, invoiceDoc.supplierAccount.value) : undefined;
+  const recurring: RecurringExpense[] = supplier
+    ? (
+        await trx
+          .selectFrom('recurring_expense')
+          .select(['id', 'version', 'category', 'expected_amount', 'tolerance'])
+          .where('company_id', '=', c.company_id)
+          .where('supplier_id', '=', supplier.id)
+          .where('valid_from', '<=', day)
+          .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
+          .orderBy('valid_from', 'desc')
+          .orderBy('id')
+          .execute()
+      ).map((r) => ({ category: r.category, expected: r.expected_amount, tolerance: r.tolerance, source: { locator: { kind: 'row' as const, table: 'recurring_expense', id: r.id, version: r.version } } }))
+    : [];
+  const { policy, version: policyVersion } = (await companyPolicy(trx, c.company_id))!;
+  return {
+    invoice: { doc: invoiceDoc, text: await documentText(trx, docId), ref: await documentRef(trx, docId) },
+    recurring,
+    recurringRef: { locator: { kind: 'row', table: 'recurring_expense', id: '' } },
+    supplier: supplier?.supplier,
+    masterRef: { locator: { kind: 'row', table: 'supplier', id: '' } },
+    history: await historyOf(trx, { ...c, invoice_document_id: docId }, invoiceDoc, supplier?.id),
+    policy,
+    policyVersion,
+  };
+}
+
+// The case's invoice reading: ap_case.invoice_extraction_id, else the latest
+// invoice extraction of its document.
+async function invoiceReadingOf(trx: Tx, c: { invoice_document_id: string; invoice_extraction_id: string | null }, where: string): Promise<InvoiceDoc> {
+  const row = c.invoice_extraction_id
+    ? await trx.selectFrom('extraction').select(['document_id', 'payload_kind', 'payload']).where('id', '=', c.invoice_extraction_id).executeTakeFirst()
+    : await latestExtraction(trx, c.invoice_document_id, 'invoice');
+  if (!row || row.payload_kind !== 'invoice' || row.document_id !== c.invoice_document_id) {
+    throw new Error(`${where} has no invoice extraction of its invoice document`);
+  }
+  return row.payload as InvoiceDoc;
+}
+
+// The E10-T3 history of a case's invoice (see the top of the file). Without
+// a known supplier there is nothing to compare (known_supplier holds it).
+// "Earlier" is by the arrival of the invoice document (received_at, then id),
+// so of two invoices with the same number the second one holds, and the
+// first keeps its decision when it is re-matched.
+// TODO(E08-T4): set OtherInvoice.cancelled from the SEF status (storno) of
+//   the earlier invoice, so a legitimately re-issued number passes.
+// TODO(E13): marking a batch paid should re-match the supplier's open cases
+//   (already_paid); nothing sends that event yet.
+async function historyOf(trx: Tx, c: { id: string; company_id: string; invoice_document_id: string }, inv: InvoiceDoc, supplierId: string | undefined): Promise<ApHistory> {
+  const invoicesRef: SourceRef = { locator: { kind: 'row', table: 'ap_case', id: '' } };
+  const paymentsRef: SourceRef = { locator: { kind: 'row', table: 'payment_order', id: '' } };
+  if (!supplierId) return { earlierInvoices: [], paid: [], printedAccount: null, invoicesRef, paymentsRef };
+
+  const doc = await trx.selectFrom('document').select(['id', 'received_at']).where('id', '=', c.invoice_document_id).executeTakeFirstOrThrow();
+  const others = await trx
+    .selectFrom('ap_case as a')
+    .innerJoin('document as d', 'd.id', 'a.invoice_document_id')
+    .select(['a.id', 'a.version', 'a.invoice_no', 'a.corrects_invoice_no', 'a.amount', 'a.issue_date'])
+    .where('a.company_id', '=', c.company_id)
+    .where('a.supplier_id', '=', supplierId)
+    .where('a.id', '<>', c.id)
+    .where((eb) => eb.or([eb('d.received_at', '<', doc.received_at), eb.and([eb('d.received_at', '=', doc.received_at), eb('d.id', '<', doc.id)])]))
+    .orderBy('d.received_at')
+    .orderBy('d.id')
+    .execute();
+  const earlierInvoices = others
+    .flatMap((o): OtherInvoice[] => {
+      const source: SourceRef = { locator: { kind: 'row', table: 'ap_case', id: o.id, version: o.version } };
+      return [
+        ...(o.invoice_no ? [{ invoiceNo: o.invoice_no, amount: o.amount, issueDate: o.issue_date, source }] : []),
+        // The original number a corrected case replaced: only its number counts.
+        ...(o.corrects_invoice_no && compact(o.corrects_invoice_no) !== compact(o.invoice_no ?? '') ? [{ invoiceNo: o.corrects_invoice_no, amount: null, issueDate: null, source }] : []),
+      ];
+    })
+    .filter((o) => isDuplicateCandidate(inv, o));
+
+  const paid = (
+    await trx
+      .selectFrom('payment_order as po')
+      .innerJoin('payment_batch as b', 'b.id', 'po.batch_id')
+      .innerJoin('ap_case as a', 'a.id', 'po.case_id')
+      .select(['po.id', 'po.reference', 'a.invoice_no'])
+      .where('b.status', '=', 'paid')
+      .where('a.company_id', '=', c.company_id)
+      .where('a.supplier_id', '=', supplierId)
+      .orderBy('po.id')
+      .execute()
+  )
+    .map((r) => ({ invoiceNo: r.invoice_no, reference: r.reference, source: { locator: { kind: 'row', table: 'payment_order', id: r.id } } as SourceRef }))
+    .filter((p) => isPaidAs(inv.invoiceNumber.value, p));
+
+  const accounts = await trx.selectFrom('supplier_bank_account').select(['id', 'version', 'account_number', 'status']).where('supplier_id', '=', supplierId).orderBy('id').execute();
+  const printedAccount = accountOnRecord(
+    inv.supplierAccount.value,
+    accounts.map((a) => ({ accountNumber: a.account_number, status: a.status, source: { locator: { kind: 'row' as const, table: 'supplier_bank_account', id: a.id, version: a.version } } }))
+  );
+  return { earlierInvoices, paid, printedAccount, invoicesRef, paymentsRef };
 }
 
 async function latestExtraction(trx: Tx, documentId: string, kind: ExtractionKind) {
