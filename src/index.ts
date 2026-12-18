@@ -15,22 +15,27 @@ import { HOSTED_NETWORK, readInviteLink } from '@jigjoy/mozaik-network/invite-li
 import { NetworkClient } from '@jigjoy/mozaik-network/network-client';
 
 import { loadConfig, parseApprovals, parseCorrections, type Config } from './config.js';
-import { DATA_DIR, FILES, loadDataset, loadPlanningParams, readText } from './data/load.js';
-import { periodResult, priceChanges, round2, stockCheck, unitMargins, weeklyTrend } from './analytics.js';
+import { DATA_DIR, DEFAULT_LOCATION, loadCases, loadDataset, loadMaster, loadPlanningParams, matchInputOf, readText } from './data/load.js';
 import {
+  FILES,
+  MATCH_DEFAULTS,
+  periodResult,
+  priceChanges,
+  stockCheck,
+  unitMargins,
+  weeklyTrend,
   blockingFailures,
   decide,
   findSupplier,
-  loadCases,
-  loadMaster,
   matchInvoice,
   missingDocuments,
   type ApCase,
   type Decision,
+  type Policy,
   type Revision,
-} from './ap.js';
-import { parseInvoice, parseNote, verifyNote } from './documents.js';
-import {
+  parseInvoice,
+  parseNote,
+  verifyNote,
   buildLots,
   buildRecommendationsCsv,
   buildSalesCsv,
@@ -41,17 +46,37 @@ import {
   recommendationLines,
   replenishment,
   salesByPeriod,
+  salesSpan,
   type NoteLot,
-} from './planning.js';
-import { allowedFigures, parseFindings, parseReview, type Rejected, type Review } from './findings.js';
-import { parseVerification, unsourcedFigures } from './parsing.js';
+  allowedFigures,
+  parseFindings,
+  parseReview,
+  type Rejected,
+  type Review,
+  parseVerification,
+  unsourcedFigures,
+  buildPaymentCsv,
+  type PaymentOrder,
+  buildReport,
+  DISCLAIMER,
+  rsd,
+  type AnalystResult,
+  type PlanningSection,
+  type TimelineEntry,
+  pdfText,
+  textRef,
+  type SourceRef,
+  minor,
+  moneyJson,
+  sumMinor,
+  toMinor,
+  ZERO,
+  type Minor,
+} from '../packages/domain/src/index.js';
 import { WhenAnyAnswer, WhenInferenceCompleted, answerText } from './events.js';
-import { buildPaymentCsv, type PaymentOrder } from './payments.js';
-import { buildReport, DISCLAIMER, rsd, type AnalystResult, type PlanningSection, type TimelineEntry } from './report.js';
 import { pageHtml, startDashboard } from './dashboard.js';
-import { pdfText } from './pdf.js';
 import {
-  CLAIMS_WRITER,
+  claimsWriter,
   CLAIM_OUTPUT,
   FINDINGS_OUTPUT_FORMAT,
   INVOICE_CLERK,
@@ -72,6 +97,8 @@ import {
 } from './agents.js';
 
 const OUT_DIR = 'out';
+// The café this prototype runs for (synthetic): heads the report, signs claims.
+const CAFE_NAME = 'Kafe „Plava Šolja“';
 const startedAt = Date.now();
 const elapsed = () => Date.now() - startedAt;
 const tokens = { input: 0, output: 0 };
@@ -96,6 +123,7 @@ const config: Config = (() => {
 // invoice above the agent's limit. It cannot release a held invoice.
 // The dashboard can add approvals while it's open (same rule, see approveInvoice).
 const approved = new Set(parseApprovals(process.argv.slice(2)));
+const policy: Policy = { approvalLimitRsd: toMinor(config.approvalLimitRsd), ...MATCH_DEFAULTS };
 const approvalNotes = new Map<string, string>([...approved].map((id) => [id, 'command line (--approve)']));
 // `npm run demo` (--dashboard): live page on DASHBOARD_PORT (default 3000).
 const dashboardWanted = process.argv.includes('--dashboard');
@@ -129,7 +157,7 @@ const ds = loadDataset();
 const master = loadMaster();
 const { pnl, costChanges } = periodResult(ds);
 
-type Row = { id: string; sources: string[]; flagged?: boolean; oversold?: boolean; flag?: string; status?: string; rank?: number };
+type Row = { id: string; sources: SourceRef[]; flagged?: boolean; oversold?: boolean; flag?: string; status?: string; rank?: number };
 const stockRows: Row[] = stockCheck(ds);
 const trendRows: Row[] = weeklyTrend(ds).filter((r) => r.weeks.some((w) => w > 0));
 const profitRows = productProfit(ds);
@@ -142,14 +170,14 @@ const planningParams = loadPlanningParams();
 const chartData = (() => {
   const periods = salesByPeriod(ds);
   const sumBy = (period: 'day' | 'week', key: (r: (typeof periods)[number]) => string) => {
-    const m = new Map<string, { key: string; days: number; net: number }>();
+    const m = new Map<string, { key: string; days: number; net: Minor }>();
     for (const r of periods.filter((x) => x.period === period)) {
       const k = key(r);
-      const e = m.get(k) ?? { key: k, days: r.days, net: 0 };
-      e.net += r.netRevenue;
+      const e = m.get(k) ?? { key: k, days: r.days, net: ZERO };
+      e.net = minor(e.net + r.netRevenue);
       m.set(k, e);
     }
-    return [...m.values()].map((e) => ({ ...e, net: round2(e.net) }));
+    return [...m.values()];
   };
   const lastMonth = ds.costs.map((c) => c.month).sort().at(-1)!;
   return {
@@ -227,7 +255,7 @@ for (const c of state.cases) {
   clerks.set(c.id, {
     invoice: register(`Invoice Clerk ${c.id}`, 'invoice', INVOICE_CLERK, { caseId: c.id }),
     note: register(`Receiving Clerk ${c.id}`, 'note', RECEIVING_CLERK, { caseId: c.id }),
-    claims: register(`Claims Writer ${c.id}`, 'claims', CLAIMS_WRITER, { caseId: c.id }),
+    claims: register(`Claims Writer ${c.id}`, 'claims', claimsWriter(CAFE_NAME), { caseId: c.id }),
   });
 }
 const reviewer = register('Reviewer', 'reviewer', REVIEWER);
@@ -338,21 +366,22 @@ function computePlanning(): PlanningSection {
     }
     for (const l of c.note!.lines) {
       noteLots.push({
+        locationId: DEFAULT_LOCATION.id,
         noteNo: c.note!.noteNumber.value,
         deliveryDate: c.note!.deliveryDate.value,
         code: l.code,
         quantity: l.quantity,
         expiryDate: l.expiryDate,
-        source: `text/${c.noteFile}: "${l.quote}"`,
+        source: textRef(`text/${c.noteFile}`, l.quote),
       });
     }
   }
-  const { lots, unmatched } = buildLots(ds, noteLots);
+  const { lots, unmatched } = buildLots(ds, noteLots, DEFAULT_LOCATION.id);
   const { rows: lotRows, uncovered } = lotRisk(ds, lots);
   const promos = promotionCandidates(ds, lotRows);
   const repl = replenishment(ds, lotRows, planningParams, uncovered);
   return {
-    asOf: ds.sales.at(-1)!.date,
+    asOf: salesSpan(ds.sales).last,
     profit: profitRows,
     comparison: comparison.rows,
     monthly: comparison.monthly,
@@ -393,7 +422,7 @@ function startPlanner(): void {
 // A hold starts the Claims Writer for that invoice.
 function completePair(c: ApCase): void {
   if (!invoiceIn.has(c.id) || !noteIn.has(c.id)) return;
-  if (c.invoice && c.note) c.checks = matchInvoice(c, ds.purchases, master);
+  if (c.invoice && c.note) c.checks = matchInvoice({ ...matchInputOf(c, ds.purchases, master), policy });
   const supplier = c.invoice && findSupplier(master, c.invoice.supplierPib.value);
   // If our own clerks' reading can't be verified, a person re-checks the
   // documents; the supplier only gets a claim for real discrepancies.
@@ -440,7 +469,9 @@ function reviewItems(): Map<string, unknown> {
   for (const a of state.analyses) {
     for (const f of a.accepted) {
       const id = `F-${++n}`;
-      items.set(id, { id, analyst: a.agent, finding: f, data: a.rows.find((r) => r.id === f.id) });
+      // The finding's sources are its row's, already in `data`.
+      const finding = { id: f.id, severity: f.severity, headline: f.headline, explanation: f.explanation, action: f.action };
+      items.set(id, { id, analyst: a.agent, finding, data: a.rows.find((r) => r.id === f.id) });
     }
   }
   for (const c of state.cases) {
@@ -450,7 +481,7 @@ function reviewItems(): Map<string, unknown> {
       id,
       supplier: c.invoice.supplierName.value,
       totalAmount: c.invoice.totalAmount.value,
-      decision: decide(c, config.approvalLimitRsd, approved),
+      decision: decide(c, policy, [...approved]),
       failedChecks: facts(c),
     });
   }
@@ -474,7 +505,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
   if (!c) return { ok: false, message: `unknown case ${caseId}` };
   const no = c.invoice?.invoiceNumber.value ?? c.history.at(-1)?.invoiceNo ?? c.invoiceFile;
   if (!c.done || !invoiceIn.has(c.id) || !noteIn.has(c.id)) return { ok: false, message: `${no} is still being checked; try again when it is done` };
-  const decision = decide(c, config.approvalLimitRsd, approved);
+  const decision = decide(c, policy, [...approved]);
   const state_ = { ready: 'ready for payment', approved: 'approved', needs_approval: 'waiting for approval', held: 'held' }[decision];
   if (decision !== 'held') return { ok: false, message: `${no} is ${state_}; only a held invoice can be replaced by a corrected one` };
   // Needs the delivery note and the original invoice's number and supplier (from its reading, or kept from it).
@@ -501,7 +532,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
     invoicePdf: c.invoicePdf,
     decision,
     problems: [...c.errors, ...blockingFailures(c).map((x) => x.detail)],
-    atStakeRsd: round2(blockingFailures(c).reduce((sum, x) => sum + x.impactRsd, 0)),
+    atStakeRsd: sumMinor(blockingFailures(c).map((x) => x.impactRsd)),
     ...(c.claim ? { claim: c.claim } : {}),
   } satisfies Revision);
   c.corrects = original;
@@ -512,7 +543,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
   invoiceIn.delete(c.id);
 
   const invoice = register(`Invoice Clerk ${c.id} · v${version}`, 'invoice', INVOICE_CLERK, { caseId: c.id, recheck: true });
-  const claims = register(`Claims Writer ${c.id} · v${version}`, 'claims', CLAIMS_WRITER, { caseId: c.id, recheck: true });
+  const claims = register(`Claims Writer ${c.id} · v${version}`, 'claims', claimsWriter(CAFE_NAME), { caseId: c.id, recheck: true });
   clerks.set(c.id, { ...clerks.get(c.id)!, invoice, claims });
   console.log(`${stamp()} [correction] ${fileName} received for ${c.corrects.invoiceNo} (v${version})`);
   run(invoice, documentMessage(c.invoicePdf, text), INVOICE_OUTPUT);
@@ -529,7 +560,7 @@ function submitCorrection(caseId: string, pdf: Buffer, fileName: string): { ok: 
 function afterCase(c: ApCase, info: AgentInfo): void {
   if (!c.done) return;
   const file = corrections.get(c.id);
-  if (file && c.version === 1 && decide(c, config.approvalLimitRsd, approved) === 'held') {
+  if (file && c.version === 1 && decide(c, policy, [...approved]) === 'held') {
     corrections.delete(c.id);
     const result = submitCorrection(c.id, readFileSync(file), file.split('/').pop()!);
     if (!result.ok) console.warn(`[correction] ${result.message}`);
@@ -682,7 +713,7 @@ join(monitor);
 // Finish: decisions, payment draft, report
 
 let finished = false;
-let final: { decisions: Map<string, Decision>; paymentTotal: number } | undefined;
+let final: { decisions: Map<string, Decision>; paymentTotal: Minor } | undefined;
 
 // Citations for the dashboard: the text of every "file:line" source in the
 // snapshot, and the article master (artikli.json), so hovering a figure shows
@@ -754,7 +785,7 @@ function snapshot(): unknown {
     timeline: [...state.timeline.values()],
     cases: state.cases.map((c) => {
       const read = invoiceIn.has(c.id) && noteIn.has(c.id);
-      const status = !read ? 'reading' : (final?.decisions.get(c.id) ?? decide(c, config.approvalLimitRsd, approved));
+      const status = !read ? 'reading' : (final?.decisions.get(c.id) ?? decide(c, policy, [...approved]));
       const inv = c.invoice;
       const no = inv?.invoiceNumber.value ?? null;
       return {
@@ -795,7 +826,7 @@ function snapshot(): unknown {
         claimError: c.claimError ?? null,
       };
     }),
-    atStake: round2(state.cases.flatMap((c) => blockingFailures(c)).reduce((s, x) => s + x.impactRsd, 0)),
+    atStake: sumMinor(state.cases.flatMap((c) => blockingFailures(c)).map((x) => x.impactRsd)),
     paymentTotal: final?.paymentTotal ?? null,
     analyses: state.analyses.map((a) => ({
       key: a.key,
@@ -823,12 +854,14 @@ function snapshot(): unknown {
         }
       : null,
   };
-  const lines = sourceTexts(s);
-  return { ...s, refs: { lines, headers: csvHeaders(lines), articles } };
+  // Sources as the dashboard prints them (formatRef strings), amounts as RSD numbers.
+  const plain = JSON.parse(moneyJson(s)) as Record<string, unknown>;
+  const lines = sourceTexts(plain);
+  return { ...plain, refs: { lines, headers: csvHeaders(lines), articles } };
 }
 
-function reviewItemRef(item: unknown): { label: string; sources: string[] } {
-  const i = item as { id: string; analyst?: string; finding?: { id: string; headline: string }; data?: { sources?: string[] }; supplier?: string; decision?: string };
+function reviewItemRef(item: unknown): { label: string; sources: SourceRef[] } {
+  const i = item as { id: string; analyst?: string; finding?: { id: string; headline: string }; data?: { sources?: SourceRef[] }; supplier?: string; decision?: string };
   if (i.finding) return { label: `${i.analyst} · ${i.finding.id}: ${i.finding.headline}`, sources: i.data?.sources ?? [] };
   return { label: `Payment check · ${i.id.slice(3)} (${i.supplier}): ${i.decision}`, sources: [] };
 }
@@ -841,7 +874,7 @@ function recordFrame(force = false): void {
   const t = elapsed();
   if (!force && t - lastFrameAt < 300) return;
   const s = snapshot();
-  const json = JSON.stringify(s);
+  const json = moneyJson(s);
   if (json === lastFrameJson) return;
   // A copy: the snapshot shares objects (timeline entries, arrays) that change later in the run.
   frames.push({ t, s: JSON.parse(json) as unknown });
@@ -877,7 +910,7 @@ function approveInvoice(invoiceNo: string): { ok: boolean; message: string } {
   const no = invoiceNo.trim().toUpperCase();
   const c = state.cases.find((x) => x.invoice?.invoiceNumber.value.toUpperCase() === no);
   if (!c?.invoice) return { ok: false, message: `${invoiceNo}: unknown invoice` };
-  const current = decide(c, config.approvalLimitRsd, approved);
+  const current = decide(c, policy, [...approved]);
   if (current === 'approved') return { ok: true, message: `${no} was already approved` };
   if (current === 'held') return { ok: false, message: `${no} is held (${[...c.errors, ...blockingFailures(c).map((x) => x.name)].join(', ')}); a held invoice can't be approved` };
   if (current === 'ready') return { ok: false, message: `${no} is within the agent limit; no approval needed` };
@@ -901,7 +934,7 @@ function finishIfDone(): void {
 // Decisions, payment draft, recommendations and report. Called at the end of
 // the run, and again when an approval is given in the dashboard.
 function writeOutputs() {
-  const decisions = new Map<string, Decision>(state.cases.map((c) => [c.id, decide(c, config.approvalLimitRsd, approved)]));
+  const decisions = new Map<string, Decision>(state.cases.map((c) => [c.id, decide(c, policy, [...approved])]));
   const orders: PaymentOrder[] = state.cases
     .filter((c) => ['ready', 'approved'].includes(decisions.get(c.id)!))
     .map((c) => {
@@ -920,7 +953,7 @@ function writeOutputs() {
         source: `${c.invoicePdf}: "${inv.totalAmount.quote}"`,
       };
     });
-  const paymentTotal = round2(orders.reduce((s, o) => s + o.amount, 0));
+  const paymentTotal = sumMinor(orders.map((o) => o.amount));
   final = { decisions, paymentTotal };
 
   mkdirSync(OUT_DIR, { recursive: true });
@@ -936,11 +969,12 @@ function writeOutputs() {
   writeFileSync(
     reportFile,
     buildReport({
+      company: CAFE_NAME,
       cases: state.cases,
       decisions,
-      limitRsd: config.approvalLimitRsd,
+      limitRsd: policy.approvalLimitRsd,
       approvalsGiven: [...approved].map((id) => `${id} (${approvalNotes.get(id) ?? 'approved'})`),
-      missing: missingDocuments(ds.purchases, state.cases),
+      missing: missingDocuments(ds.purchases, state.cases.flatMap((c) => [c.invoice?.invoiceNumber.value ?? '', c.corrects?.invoiceNo ?? ''].filter(Boolean))),
       analyses: state.analyses,
       ...(state.review ? { review: state.review } : {}),
       ...(state.reviewNote ? { reviewNote: state.reviewNote } : {}),
@@ -1150,7 +1184,7 @@ function startNetwork(): void {
 
 console.log(`StockMind AI — café finance desk for Kafe „Plava Šolja“ (models: ${config.models.join(' → ')})`);
 console.log(
-  `${state.cases.length} invoice/delivery-note pairs, ${ds.sales.length} POS rows · ${agents.size} agents · approval limit ${rsd(config.approvalLimitRsd)} · max ${config.requestsPerMinute} model calls/min`
+  `${state.cases.length} invoice/delivery-note pairs, ${ds.sales.length} POS rows · ${agents.size} agents · approval limit ${rsd(policy.approvalLimitRsd)} · max ${config.requestsPerMinute} model calls/min`
 );
 if (approved.size) console.log(`Human approval given for: ${[...approved].join(', ')}`);
 console.log('');

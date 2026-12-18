@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 
 import { DATA_DIR } from './data/load.js';
+import { moneyJson } from '../packages/domain/src/index.js';
 
 export interface DashboardHandle {
   url: string;
@@ -54,7 +55,7 @@ export function startDashboard(port: number, snapshot: () => unknown, actions: D
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (url.pathname === '/state') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify(snapshot()));
+        res.end(moneyJson(snapshot()));
         return;
       }
       if (url.pathname === '/approve' && req.method === 'POST') {

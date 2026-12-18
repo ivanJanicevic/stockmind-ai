@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseFindings, parseReview } from '../src/findings.js';
+import { parseFindings, parseReview } from '../packages/domain/src/findings.js';
 
 const rows = new Map<string, unknown>([
   ['TREND-106', { id: 'TREND-106', name: 'Karamel latte', weeks: [39, 27, 22, 7], changePct: -82.05, flagged: true }],

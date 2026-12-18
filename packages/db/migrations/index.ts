@@ -1,0 +1,36 @@
+// Every migration in order. A static list (not a folder scan) so the same
+// code runs from tsx and from the compiled dist/. Parallel branches must not
+// add numbered migrations; if one is truly needed, use a timestamp-named file
+// and allowUnorderedMigrations (plan E03, Branches).
+
+import type { Migration } from 'kysely';
+
+import * as roles from './0001_roles.js';
+import * as tenancy from './0002_tenancy.js';
+import * as masterData from './0003_master_data.js';
+import * as platform from './0004_platform.js';
+import * as documents from './0005_documents.js';
+import * as receiving from './0006_receiving.js';
+import * as ap from './0007_ap.js';
+import * as posAnalytics from './0008_pos_analytics.js';
+import * as grantsTriggers from './0009_grants_triggers.js';
+import * as hardening from './0010_hardening.js';
+import * as e02t4AgentOutput from './20261218_e02t4_agent_output.js';
+import * as e07t4ItemMappingProposal from './20261218_e07t4_item_mapping_proposal.js';
+import * as e07t3PriceListLines from './20261218_e07t3_price_list_lines.js';
+
+export const migrations: Record<string, Migration> = {
+  '0001_roles': roles,
+  '0002_tenancy': tenancy,
+  '0003_master_data': masterData,
+  '0004_platform': platform,
+  '0005_documents': documents,
+  '0006_receiving': receiving,
+  '0007_ap': ap,
+  '0008_pos_analytics': posAnalytics,
+  '0009_grants_triggers': grantsTriggers,
+  '0010_hardening': hardening,
+  '20261218_e02t4_agent_output': e02t4AgentOutput,
+  '20261218_e07t4_item_mapping_proposal': e07t4ItemMappingProposal,
+  '20261218_e07t3_price_list_lines': e07t3PriceListLines,
+};

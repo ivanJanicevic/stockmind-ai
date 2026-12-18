@@ -1,0 +1,14 @@
+{
+  "name": "@stockmind/domain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "decimal.js": "^10.4.3"
+  }
+}

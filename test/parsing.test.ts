@@ -1,16 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { amountsIn, dateInQuote, extractJson, parseVerification, quoteInSource, unsourcedFigures } from '../src/parsing.js';
+import { amountsIn, dateInQuote, extractJson, parseVerification, quoteInSource, unsourcedFigures } from '../packages/domain/src/parsing.js';
+import { toRsdNumber } from '../packages/domain/src/money.js';
 import { readDoc } from './ideal.js';
 
 const invoice04 = readDoc('faktura-04-sokovi.txt');
 const note03 = readDoc('otpremnica-03-zamka-kolicina-rok.txt');
 
 test('amountsIn reads Serbian and English formats', () => {
-  assert.deepEqual(amountsIn('33.408,00'), [33408]);
-  assert.deepEqual(amountsIn('1,428.00'), [1428]);
-  assert.deepEqual(amountsIn('806,40'), [806.4]);
+  const amounts = (text: string) => amountsIn(text).map(toRsdNumber);
+  assert.deepEqual(amounts('33.408,00'), [33408]);
+  assert.deepEqual(amounts('1,428.00'), [1428]);
+  assert.deepEqual(amounts('806,40'), [806.4]);
 });
 
 test('quoteInSource ignores whitespace differences only', () => {

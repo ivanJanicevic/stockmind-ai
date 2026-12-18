@@ -1,0 +1,282 @@
+// Accounts payable: three-way match of each supplier invoice against its
+// delivery note and the agreed purchase prices, then the payment decision.
+// All of this is deterministic; the clerk agents only read the documents.
+
+import type { Purchase } from './dataset.js';
+import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
+import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
+import { compact } from './parsing.js';
+import { withinTolerance, type PriceLine, type PriceTolerance } from './priceLists.js';
+import type { SourceRef } from './sources.js';
+import { normalizeAccount, validateAccount } from './validation.js';
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  blocking: boolean; // a failed blocking check holds the payment
+  detail: string;
+  impactRsd: Minor; // amount at stake, incl. VAT (0 if none)
+  sources: SourceRef[];
+}
+
+export interface Claim {
+  to: string;
+  subject: string;
+  body: string;
+}
+
+// An earlier version of a case's invoice, kept when the supplier sends a
+// corrected invoice: what it was, why it was held, and the claim it got.
+export interface Revision {
+  version: number;
+  invoiceNo: string;
+  supplier: string;
+  invoicePdf: string;
+  decision: Decision;
+  problems: string[];
+  atStakeRsd: Minor;
+  claim?: Claim;
+}
+
+// Shared runtime state: one case per invoice + delivery-note pair.
+export interface ApCase {
+  id: string; // "04" from faktura-04-…
+  invoiceFile: string;
+  noteFile: string;
+  invoicePdf: string; // the document of record, e.g. data/fakture/faktura-04-….pdf
+  invoiceRef: string; // its text layer, as cited in checks, e.g. text/faktura-04-….txt
+  version: number; // 1, then +1 for every corrected invoice
+  // Set once the supplier sent a corrected invoice: the held original it
+  // replaces (agreed lines in the purchase register are keyed by its number).
+  corrects?: { invoiceNo: string; pib: string };
+  history: Revision[];
+  invoiceText: string;
+  noteText: string;
+  invoice?: InvoiceDoc;
+  note?: NoteDoc;
+  checks: Check[];
+  errors: string[]; // agent failures: unparseable answer, timeout
+  claim?: Claim;
+  claimError?: string;
+  done: boolean;
+}
+
+export type Decision = 'ready' | 'approved' | 'needs_approval' | 'held';
+
+export interface Supplier {
+  naziv: string;
+  pib: string;
+  racun: string;
+  email: string;
+  telefon: string;
+  source: SourceRef; // the supplier's master record
+  accountSource: SourceRef; // where `racun` comes from (the master record, later its bank account row)
+}
+
+export interface Master {
+  platilac: { naziv: string; pib: string; racun: string };
+  dobavljaci: Supplier[];
+}
+
+// Match tolerances, the VAT rounding rule and the short-expiry window, plus
+// the agent's approval limit. Amounts and tolerances are in para.
+export interface Policy {
+  approvalLimitRsd: Minor; // above this an invoice needs a human approval
+  shortExpiryDays: number; // expiry this close to delivery is a warning
+  priceTolerancePara: Minor; // a unit-price difference is flagged when it rounds to at least this
+  priceTolerancePct?: number; // when set, the company's tolerance is this % of the agreed price instead of priceTolerancePara
+  amountTolerancePara: Minor; // line and invoice total differences up to this are ignored
+  vatRounding: VatRounding; // see money.ts (open question OQ-24)
+}
+
+export const MATCH_DEFAULTS: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'> = {
+  shortExpiryDays: 7,
+  priceTolerancePara: minor(1n),
+  amountTolerancePara: minor(1n),
+  vatRounding: VAT_ROUNDING_DEFAULT,
+};
+
+// The pure inputs of the three-way match.
+export interface MatchInput {
+  // The invoice as read by the clerk, the text it was read from and how that
+  // text is cited. `registerNo` keys the agreed lines: the invoice's own
+  // number, or the original's for a corrected invoice.
+  invoice: { doc: InvoiceDoc; text: string; ref: SourceRef; registerNo: string };
+  // Our confirmed receiving record; for now the delivery note as read.
+  receipt: { doc: NoteDoc; text: string; ref: SourceRef };
+  // Agreed price lines for this invoice and where they come from: the
+  // supplier's price-list lines valid on the delivery date, or (no price list
+  // yet, the default) the invoice's purchase register rows. registerRef cites
+  // that table as a whole (for whether there are any lines).
+  priceLines: PriceLine[];
+  priceSource?: 'price_list' | 'purchase_register';
+  registerRef: SourceRef;
+  // Master record of the supplier with the invoice's PIB, if any, and the
+  // supplier master as a whole (cited when the PIB isn't in it).
+  supplier: Supplier | undefined;
+  masterRef: SourceRef;
+  payer: Master['platilac']; // the paying company; not used by any check yet
+  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'priceTolerancePct' | 'amountTolerancePara' | 'vatRounding'>;
+}
+
+const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : formatSr(n, 2, 2));
+
+export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
+
+export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
+  const inv = invoice.doc;
+  const note = receipt.doc;
+  const invSrc = invoice.ref;
+  const noteSrc = receipt.ref;
+  const checks: Check[] = [];
+  const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) =>
+    checks.push({ name, ok, blocking, detail, impactRsd, sources });
+  const vat = policy.vatRounding;
+  // A line's own tolerance wins over the company's.
+  const toleranceOf = (p: PriceLine): PriceTolerance =>
+    p.tolerance ?? (policy.priceTolerancePct !== undefined ? { pct: policy.priceTolerancePct } : { para: policy.priceTolerancePara });
+
+  const invoiceProblems = verifyInvoice(inv, invoice.text);
+  const noteProblems = verifyNote(note, receipt.text);
+  add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
+  add('note_sources', !noteProblems.length, noteProblems.join('; ') || 'every extracted value matches a quote in the delivery note', [noteSrc]);
+
+  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, supplier?.source ?? masterRef]);
+  add(
+    'bank_account',
+    !!supplier && validateAccount(inv.supplierAccount.value) && normalizeAccount(inv.supplierAccount.value) === normalizeAccount(supplier.racun),
+    supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
+    [invSrc, supplier?.accountSource ?? masterRef]
+  );
+  add('same_supplier', compact(note.supplierPib.value) === compact(inv.supplierPib.value), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${note.supplierPib.value}`, [invSrc, noteSrc]);
+  add('note_reference', compact(inv.deliveryNote.value) === compact(note.noteNumber.value), `invoice refers to ${inv.deliveryNote.value}, delivery note is ${note.noteNumber.value}`, [invSrc, noteSrc]);
+
+  // A corrected invoice is matched against the agreed lines of the invoice it
+  // replaces; its own number may be new or the same.
+  const registerNo = invoice.registerNo;
+  const register = priceLines;
+  const fromList = priceSource === 'price_list';
+  const agreedIn = fromList ? `the price list valid on ${note.deliveryDate.value}` : 'the purchase register';
+  const lineCount = register.length ? `${register.length} agreed lines for ${registerNo}${fromList ? ` in ${agreedIn}` : ''}` : fromList ? `${registerNo}: no line of ${agreedIn}` : `${registerNo} not in the purchase register`;
+  add('in_purchase_register', register.length > 0, lineCount, [registerRef]);
+
+  // Dates are cross-checked, not just found somewhere in the document: the
+  // delivery date must be the register's receipt date (it drives the expiry
+  // check; price lists have no receipt date) and the due date can't be before
+  // the issue date.
+  const received = register[0]?.date;
+  if (received !== undefined) {
+    add('delivery_date', note.deliveryDate.value === received, `delivery note dated ${note.deliveryDate.value}, received ${received} in the purchase register`, [noteSrc, register[0]!.source]);
+  }
+  add('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
+
+  for (const line of inv.lines) {
+    const delivered = note.lines.find((n) => n.code === line.code);
+    const agreed = register.find((p) => p.supplierCode === line.code);
+    const lineRef = [invSrc, ...(delivered ? [noteSrc] : []), ...(agreed ? [agreed.source] : [])];
+    const label = `${line.code} ${line.name}`;
+
+    if (!delivered) {
+      add(`not_delivered ${line.code}`, false, `${label}: invoiced ${line.quantity} ${line.unit} but not on the delivery note`, lineRef, line.lineTotal);
+    } else if (!delivered.quantity.eq(line.quantity)) {
+      add(
+        `quantity ${line.code}`,
+        false,
+        `${label}: invoiced ${line.quantity}, delivered ${delivered.quantity} ${line.unit}`,
+        lineRef,
+        withVat(line.quantity.minus(delivered.quantity).times(line.unitPrice), line.vatRate, vat.mode)
+      );
+    }
+
+    if (!agreed) {
+      add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in ${agreedIn}`, lineRef);
+    } else if (withinTolerance(agreed.price, line.unitPrice, toleranceOf(agreed))) {
+      if (!agreed.price.eq(line.unitPrice)) {
+        add(`price ${line.code}`, true, `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT), within tolerance`, lineRef, ZERO, false);
+      }
+    } else {
+      add(
+        `price ${line.code}`,
+        false,
+        `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT)`,
+        lineRef,
+        withVat(line.unitPrice.minus(agreed.price).times(line.quantity), line.vatRate, vat.mode)
+      );
+    }
+
+    if (agreed && agreed.vatRate !== line.vatRate) {
+      add(`vat_rate ${line.code}`, false, `${label}: invoiced VAT ${line.vatRate}%, ${fromList ? 'price list' : 'register'} ${agreed.vatRate}%`, lineRef);
+    }
+
+    const expected = lineTotal(line, vat);
+    if (absMinor(minor(expected - line.lineTotal)) > policy.amountTolerancePara) {
+      add(`line_total ${line.code}`, false, `${label}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
+    }
+
+    if (delivered?.expiryDate) {
+      const days = daysFrom(note.deliveryDate.value, delivered.expiryDate);
+      if (days < 0) {
+        add(`expired ${line.code}`, false, `${label}: expired ${delivered.expiryDate}, delivered ${note.deliveryDate.value}`, lineRef, line.lineTotal);
+      } else if (days <= policy.shortExpiryDays) {
+        add(`short_expiry ${line.code}`, false, `${label}: expires ${delivered.expiryDate}, ${days} days after delivery`, lineRef, ZERO, false);
+      }
+    }
+  }
+
+  for (const n of note.lines) {
+    if (!inv.lines.some((l) => l.code === n.code)) {
+      add(`not_invoiced ${n.code}`, false, `${n.code} ${n.name}: delivered ${n.quantity} ${n.unit} but not invoiced`, [noteSrc], ZERO, false);
+    }
+  }
+
+  // Per-line rounding: the printed line totals must add up to the total. Per
+  // document: the total is recomputed per VAT rate (money.ts, OQ-24).
+  const sum = vat.scope === 'line' ? sumMinor(inv.lines.map((l) => l.lineTotal)) : documentTotal(inv.lines, vat);
+  add('invoice_total', absMinor(minor(sum - inv.totalAmount.value)) <= policy.amountTolerancePara, `lines ${money(sum)} vs total to pay ${money(inv.totalAmount.value)}`, [invSrc]);
+  return checks;
+}
+
+// Agreed lines in the purchase register for one invoice number.
+export const registerLines = (purchases: Purchase[], invoiceNo: string) => purchases.filter((p) => compact(p.invoiceNo) === compact(invoiceNo));
+
+export const blockingFailures = (c: Pick<ApCase, 'checks'>) => c.checks.filter((x) => !x.ok && x.blocking);
+
+// An approval names an invoice number (upper case) or a case id. It only
+// releases invoices above the agent's limit; it never overrides a failed
+// check or an agent error.
+export function decide(c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'>, policy: Pick<Policy, 'approvalLimitRsd'>, approvals: readonly string[] = []): Decision {
+  if (!c.invoice || !c.note || c.errors.length > 0 || blockingFailures(c).length > 0) return 'held';
+  if (c.invoice.totalAmount.value > policy.approvalLimitRsd) {
+    return approvals.includes(c.invoice.invoiceNumber.value.toUpperCase()) || approvals.includes(c.id) ? 'approved' : 'needs_approval';
+  }
+  return 'ready';
+}
+
+export interface MissingDocument {
+  invoiceNo: string;
+  supplier: string;
+  date: string;
+  totalInclVat: Minor;
+  sources: SourceRef[];
+}
+
+// Invoices in the purchase register with no invoice document to check.
+// `invoiceNos`: the invoice numbers we hold documents for (incl. the
+// originals that corrected invoices replace), matched as compact keys.
+export function missingDocuments(purchases: Purchase[], invoiceNos: string[]): MissingDocument[] {
+  const have = new Set(invoiceNos.map(compact));
+  const numbers = [...new Set(purchases.map((p) => p.invoiceNo))];
+  return numbers
+    .filter((no) => !have.has(compact(no)))
+    .map((no) => {
+      const rows = purchases.filter((p) => p.invoiceNo === no);
+      return {
+        invoiceNo: no,
+        supplier: rows[0]!.supplier,
+        date: rows[0]!.date,
+        totalInclVat: sumMinor(rows.map((p) => p.totalInclVat)),
+        sources: rows.map((p) => p.source),
+      };
+    });
+}

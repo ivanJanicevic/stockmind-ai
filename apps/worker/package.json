@@ -1,0 +1,17 @@
+{
+  "name": "@stockmind/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "build": "tsc",
+    "boss:install": "tsx src/boss.ts"
+  },
+  "dependencies": {
+    "kysely": "^0.28.2",
+    "pg": "^8.16.0",
+    "pg-boss": "^12.41.0"
+  }
+}
