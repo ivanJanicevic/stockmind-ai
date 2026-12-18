@@ -28,7 +28,7 @@ import { defineAgentJob, idempotencyKey, type CallProvider, type ProviderResult 
 import type { Retry } from '../defineJob.js';
 import { pairCase } from './cases.js';
 import { parseExtractInvoice, parseExtractNote, type ExtractInvoicePayload, type ExtractNotePayload } from './payloads.js';
-import { currentProvider } from './seams.js';
+import { currentProvider, currentStoreOutput } from './seams.js';
 
 export const AGENT_CALLS_PER_SUBJECT = 6;
 
@@ -82,8 +82,8 @@ async function loadDocument(trx: Tx, orgId: string, documentId: string, task: Ag
   return { orgId, companyId: doc.company_id, input, inputHash, capped: Number(earlier.n) >= AGENT_CALLS_PER_SUBJECT };
 }
 
-// Built with a variable, not returned as a literal, so the extra raw field
-// stays compatible with ProviderResult before and after E02-T4 adds it.
+// raw is the model's full answer text (ProviderResult.raw, E02-T4); callAgent
+// stores it through the job's storeOutput (seams.ts).
 function providerResult<O>(output: Reading<O>, raw: string, usage?: { inputTokens: number; outputTokens: number; costMicros: number }): ProviderResult<Reading<O>> {
   const result = {
     output,
@@ -143,6 +143,7 @@ export const extractInvoiceJob = defineAgentJob<ExtractInvoicePayload, Reading<I
   load: (trx, p) => loadDocument(trx, p.orgId, p.documentId, extractInvoice),
   agent: agentSpec(extractInvoice),
   provider: readWith(extractInvoice),
+  storeOutput: (orgId, callId, attempt, raw) => currentStoreOutput()(orgId, callId, attempt, raw),
   handler: async (trx, p, reading, { callId }, loaded) => {
     const pair = { orgId: p.orgId, side: 'invoice' as const, documentId: p.documentId, correctsCaseId: p.correctsCaseId };
     if (!reading.ok || !loaded.input) {
@@ -167,6 +168,7 @@ export const extractNoteJob = defineAgentJob<ExtractNotePayload, Reading<NoteDoc
   load: (trx, p) => loadDocument(trx, p.orgId, p.documentId, extractNote),
   agent: agentSpec(extractNote),
   provider: readWith(extractNote),
+  storeOutput: (orgId, callId, attempt, raw) => currentStoreOutput()(orgId, callId, attempt, raw),
   handler: async (trx, p, reading, { callId }, loaded) => {
     if (!reading.ok || !loaded.input) {
       if (!reading.ok) await readingFailed(trx, p.documentId, callId, extractNote.name, reading);

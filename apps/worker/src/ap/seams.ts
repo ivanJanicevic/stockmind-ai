@@ -10,7 +10,9 @@
 
 import type { AgentResult, AgentRunContext, AgentTask } from '../../../../packages/agents/src/runtime.js';
 import type { InvoiceDoc } from '../../../../packages/domain/src/documents.js';
+import { storeAgentOutput } from '../../../../packages/db/src/storage/agentOutputs.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
+import type { StoreOutput } from '../agentCall.js';
 
 // One agent task on a model: an AgentRuntime's run (packages/agents), plus the
 // model's full answer text for the call record. The output is parsed
@@ -58,14 +60,19 @@ export const NO_PAIRING: Pairer = {
 
 let provider: Provider = NO_PROVIDER;
 let pairer: Pairer = NO_PAIRING;
+// Where the reading jobs store the raw answer (E02-T4): object storage unless
+// a test injects a fake.
+let storeOutput: StoreOutput = storeAgentOutput;
 
-export function configurePipeline(deps: { provider?: Provider; pairer?: Pairer }): void {
+export function configurePipeline(deps: { provider?: Provider; pairer?: Pairer; storeOutput?: StoreOutput }): void {
   if (deps.provider) provider = deps.provider;
   if (deps.pairer) pairer = deps.pairer;
+  if (deps.storeOutput) storeOutput = deps.storeOutput;
 }
 
 export const currentProvider = (): Provider => provider;
 export const currentPairer = (): Pairer => pairer;
+export const currentStoreOutput = (): StoreOutput => storeOutput;
 
 // The code version stored with every decision (decision_log.code_version), so
 // a decision can be replayed. Set STOCKMIND_CODE_VERSION (the git sha) in deploys.

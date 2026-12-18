@@ -103,7 +103,12 @@ interface Run {
 // Seeds the documents, starts the worker and runs every pair to a decision.
 async function runDemo(t: BossDatabase): Promise<Run> {
   const demo = await seedDemo(t.app, t.admin, { readings: false });
-  configurePipeline({ provider: fakeProvider, pairer: demoPairer(demo.documents) });
+  configurePipeline({
+    provider: fakeProvider,
+    pairer: demoPairer(demo.documents),
+    // Object storage is covered by packages/db/test/storage.test.ts; here only the pipeline.
+    storeOutput: async (orgId, callId, attempt) => ({ key: `org/${orgId}/agent_call/${callId}/${attempt}`, version: 'v1' }),
+  });
   await startBoss({ connectionString: t.appUrl, schedule: false });
   await startWorker(t.app, JOBS, { pollingIntervalSeconds: 0.5 });
 
