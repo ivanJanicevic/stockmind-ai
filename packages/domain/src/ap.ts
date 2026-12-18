@@ -264,11 +264,15 @@ export interface MissingDocument {
 // Invoices in the purchase register with no invoice document to check.
 // `invoiceNos`: the invoice numbers we hold documents for (incl. the
 // originals that corrected invoices replace), matched as compact keys.
-export function missingDocuments(purchases: Purchase[], invoiceNos: string[]): MissingDocument[] {
+// `unreadTexts`: the text of each invoice document whose number wasn't parsed
+// (the Invoice Clerk failed); a register number printed in one of them has its
+// document, so it isn't missing.
+export function missingDocuments(purchases: Purchase[], invoiceNos: string[], unreadTexts: string[] = []): MissingDocument[] {
   const have = new Set(invoiceNos.map(compact));
+  const unread = unreadTexts.map(compact);
   const numbers = [...new Set(purchases.map((p) => p.invoiceNo))];
   return numbers
-    .filter((no) => !have.has(compact(no)))
+    .filter((no) => !have.has(compact(no)) && !unread.some((text) => text.includes(compact(no))))
     .map((no) => {
       const rows = purchases.filter((p) => p.invoiceNo === no);
       return {

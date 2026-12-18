@@ -27,6 +27,11 @@ type Inputs = { [K in keyof typeof TASKS]: Parameters<(typeof TASKS)[K]['render'
 const FIXTURES: Inputs = {
   extract_invoice: { file: 'r1.pdf', text: INVOICE },
   extract_note: { file: 'n1.pdf', text: NOTE },
+  map_items: {
+    supplier: 'Osvežavajuća Pića Trade d.o.o.',
+    items: [{ code: 'coca_cola_025', name: 'Coca-Cola 0,25 l', unit: 'kom', recipeUnit: 'kom' }],
+    lines: [{ id: 'L-1', code: 'OPT-CC-025', name: 'Coca-Cola 0,25 l staklo', unit: 'kom', text: '1. OPT-CC-025 Coca-Cola 0,25 l staklo 96 kom 79,00 0% 20 9.100,80' }],
+  },
   analyst_stock: rows,
   analyst_sales: rows,
   analyst_margin: rows,
@@ -41,11 +46,16 @@ const FIXTURES: Inputs = {
   digest: { items: new Map<string, unknown>([['F-1', { id: 'F-1', headline: 'Milk price up', rise: 120 }]]) },
 };
 
+// Placeholder for a version whose hash hasn't been computed yet: the test
+// fails and prints the hash to paste in. Never commit it to main.
+const UNPINNED = 'unpinned: run npm test and paste the printed hash';
+
 // task version → promptHash of its fixture. Add a line for every new version;
 // never edit or remove one.
 const PINNED: Record<string, string> = {
   'extract_invoice@1': 'a98dbbd28a3de05c326ad287bda5087375ecf76c1872802e43fcfe776635374e',
   'extract_note@1': 'e8ed056c284ab5aaf9c6c55b8d0aaa43f1972bddf3a49421ada52328cdc22c99',
+  'map_items@1': UNPINNED, // TODO: no node_modules when this was added; replace with the hash the test prints
   'analyst_stock@1': '47c7df51ba5692d8695da85b722aff221f56d980566fd55a2faf492c26d37b0a',
   'analyst_sales@1': '8da13ebf9a843de4ed4ece30bdbb2e72703e5d1cd12952069cd6e1753111b364',
   'analyst_margin@1': '840ead29c920048ede2d7ffcb87ca068fad7eb62e02e4160b16150cefc7c0777',
@@ -62,7 +72,7 @@ for (const [name, task] of Object.entries(TASKS)) {
     assert.ok(input, `${name} has no fixed input in FIXTURES`);
     const hash = promptHash(task as AgentTask<unknown, unknown>, input);
     const pinned = PINNED[task.version];
-    assert.ok(pinned, `${task.version} has no pinned prompt hash: add '${task.version}': '${hash}' to PINNED in packages/agents/test/prompt-versions.test.ts`);
+    assert.ok(pinned && pinned !== UNPINNED, `${task.version} has no pinned prompt hash: add '${task.version}': '${hash}' to PINNED in packages/agents/test/prompt-versions.test.ts`);
     assert.equal(
       hash,
       pinned,

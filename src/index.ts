@@ -974,7 +974,11 @@ function writeOutputs() {
       decisions,
       limitRsd: policy.approvalLimitRsd,
       approvalsGiven: [...approved].map((id) => `${id} (${approvalNotes.get(id) ?? 'approved'})`),
-      missing: missingDocuments(ds.purchases, state.cases.flatMap((c) => [c.invoice?.invoiceNumber.value ?? '', c.corrects?.invoiceNo ?? ''].filter(Boolean))),
+      missing: missingDocuments(
+        ds.purchases,
+        state.cases.flatMap((c) => [c.invoice?.invoiceNumber.value ?? '', c.corrects?.invoiceNo ?? ''].filter(Boolean)),
+        state.cases.filter((c) => !c.invoice).map((c) => c.invoiceText)
+      ),
       analyses: state.analyses,
       ...(state.review ? { review: state.review } : {}),
       ...(state.reviewNote ? { reviewNote: state.reviewNote } : {}),

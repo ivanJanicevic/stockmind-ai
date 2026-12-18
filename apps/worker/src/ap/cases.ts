@@ -9,7 +9,9 @@
 // Every job locks what it changes, reads the database, writes its results and
 // sends the next job in one transaction (pg-boss is the outbox, plan D6).
 // Only case.decide, through the domain's decide(), moves a case into held,
-// needs_approval or ready. No case job calls an agent.
+// needs_approval or ready. The one exception is an approver's explicit
+// rejection (holdRejectedApproval): a person, not code, holds the case.
+// No case job calls an agent.
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -32,7 +34,7 @@ const RETRY: Retry = { limit: 5, backoff: { delaySeconds: 2, maxSeconds: 60 } };
 
 // States a changed input re-matches from (input_changed), plus matching itself
 // (a run in flight is superseded by a newer one). accepted_in_sef is not one:
-// TODO(E10 open row): a changed input on an accepted case should only warn.
+// a changed input on an accepted case only records a warning (events.ts).
 export const REMATCHABLE: CaseState[] = [
   'matching',
   ...(Object.keys(CASE_TRANSITIONS) as CaseFrom[]).filter((s): s is CaseState => s !== 'new' && CASE_TRANSITIONS[s].input_changed !== undefined),
@@ -58,7 +60,7 @@ const lockPairing = (trx: Tx, companyId: string) => sql`select pg_advisory_xact_
 export const lastDecision = (trx: Tx, caseId: string, version: number) =>
   trx
     .selectFrom('decision_log')
-    .select(['decision', 'match_run_id', 'input_hash', 'policy_version', 'code_version'])
+    .select(['decision', 'match_run_id', 'input_hash', 'policy', 'policy_version', 'code_version'])
     .where('case_id', '=', caseId)
     .where('case_version', '=', version)
     .orderBy('decided_at', 'desc')
@@ -184,21 +186,20 @@ async function pairReceipt(trx: Tx, p: Extract<PairPayload, { side: 'receipt' }>
   });
 }
 
-// A corrected invoice for a case rejected in SEF: the earlier version goes to
+// A corrected invoice for a held case or one rejected in SEF (decided
+// 2026-12-18, as in the prototype): the earlier version goes to
 // ap_case_revision, the case gets the new invoice and version + 1, and is
 // matched again against the same receipt (the delivery note is never
 // replaced) and the original's agreed lines (register_no is kept).
 async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>, caseId: string): Promise<void> {
   const subject = { entity: 'ap_case', id: caseId };
   const c = await lockCase(trx, caseId);
-  // TODO(E10): a corrected PDF on a held case outside SEF (the prototype's
-  // flow) has no row in the transition table yet; only rejected_in_sef links.
-  if (!c || c.state !== 'rejected_in_sef') {
+  if (!c || (c.state !== 'held' && c.state !== 'rejected_in_sef')) {
     await recordEvent(trx, 'correction.not_linked', subject, { documentId: p.documentId, reason: c ? `case is ${c.state}` : 'case not found' });
     return;
   }
   if (p.extractionId === null) {
-    // A failed reading never aborts: the case stays rejected_in_sef with the earlier version.
+    // A failed reading never aborts: the case stays held / rejected_in_sef with the earlier version.
     // TODO(E10-T6): the bookkeeper enters the corrected invoice's fields.
     await recordEvent(trx, 'correction.unread', subject, { documentId: p.documentId });
     return;
@@ -212,6 +213,7 @@ async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice'
         .where('match_run_id', '=', last.match_run_id)
         .where('ok', '=', false)
         .where('blocking', '=', true)
+        .orderBy('ordinal')
         .orderBy('created_at')
         .orderBy('id')
         .execute()
@@ -230,7 +232,7 @@ async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice'
       at_stake: sumMinor(failed.map((f) => f.impact)),
     })
     .execute();
-  const next = await casTransition(trx, c.id, 'rejected_in_sef', c.version, 'correction_linked');
+  const next = await casTransition(trx, c.id, c.state, c.version, 'correction_linked');
   const { supplier_id: _sameSupplier, ...columns } = await invoiceColumns(trx, c.company_id, p.documentId, p.extractionId, invoice);
   await trx
     .updateTable('ap_case')
@@ -243,8 +245,10 @@ async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice'
 // ── case.match ─────────────────────────────────────────────────────────────
 
 // Runs matchInvoice on the case's inputs and stores one check_result row per
-// check. Started by pairing (the case is matching) or by a changed input (the
-// case is decided: input_changed moves it back to matching first). The input
+// check, numbered by its position in the run (ordinal): an invoice that
+// repeats a line code gives two checks with the same name. Started by pairing
+// (the case is matching) or by a changed input (the case is decided:
+// input_changed moves it back to matching first). The input
 // hash makes a duplicate event do nothing: same inputs, policy version and
 // code as the last decision, no new run.
 export const matchCase = defineJob<MatchPayload>({
@@ -273,11 +277,12 @@ export const matchCase = defineJob<MatchPayload>({
     await trx
       .insertInto('check_result')
       .values(
-        checks.map((x) => ({
+        checks.map((x, ordinal) => ({
           org_id: p.orgId,
           case_id: c.id,
           case_version: c.version,
           match_run_id: p.runId,
+          ordinal,
           name: x.name,
           ok: x.ok,
           blocking: x.blocking,
@@ -340,7 +345,7 @@ export const decideCase = defineJob({
     const input = await loadMatchInputs(trx, c.id);
     if (!input) return;
 
-    const rows = await trx.selectFrom('check_result').selectAll().where('match_run_id', '=', p.runId).where('case_id', '=', c.id).orderBy('created_at').orderBy('id').execute();
+    const rows = await trx.selectFrom('check_result').selectAll().where('match_run_id', '=', p.runId).where('case_id', '=', c.id).orderBy('ordinal').orderBy('created_at').orderBy('id').execute();
     const checks: Check[] = rows.map((r) => ({ name: r.name, ok: r.ok, blocking: r.blocking, detail: r.detail, impactRsd: r.impact, sources: sourceRefs(r.sources, `check_result ${r.id}`) }));
     const approvals = await trx
       .selectFrom('approval')
@@ -386,3 +391,37 @@ export const decideCase = defineJob({
     // TODO(E12): for needs_approval, notify the approvers.
   },
 });
+
+// An approver rejected the approval of a needs_approval case (approval.recorded
+// with decision 'rejected'): the case goes to held, with the approver as the
+// decider. This is the one move into held that is not decide()'s: an explicit
+// human rejection (E10, decided 2026-12-18). Like case.decide it is a
+// compare-and-set transition with a decision_log row and an audit entry; the
+// policy, inputs and match run are those of the decision it overrules.
+export async function holdRejectedApproval(trx: Tx, a: { id: string; case_id: string; case_version: number; user_id: string; reason: string | null }): Promise<boolean> {
+  const c = await lockCase(trx, a.case_id);
+  if (!c || c.state !== 'needs_approval' || c.version !== a.case_version) return false;
+  const last = await lastDecision(trx, c.id, c.version);
+  if (!last) throw new Error(`case ${c.id} is needs_approval at version ${c.version} with no decision`);
+  await casTransition(trx, c.id, 'needs_approval', c.version, 'approval_rejected');
+  await trx
+    .insertInto('decision_log')
+    .values({
+      org_id: c.org_id,
+      case_id: c.id,
+      case_version: c.version,
+      match_run_id: last.match_run_id,
+      decision: 'held',
+      reasons: [`approval ${a.id} rejected${a.reason ? `: ${a.reason}` : ''}`],
+      policy: toJsonb(last.policy),
+      policy_version: last.policy_version,
+      input_hash: last.input_hash,
+      code_version: CODE_VERSION,
+      decided_by: a.user_id,
+      decided_at: sql<Date>`clock_timestamp()`,
+    })
+    .execute();
+  await audit(trx, { actor: { userId: a.user_id }, action: 'case.approval_rejected', entity: 'ap_case', id: c.id, before: { state: c.state }, after: { state: 'held', decision: 'held', approvalId: a.id } });
+  await recordEvent(trx, 'case.decided', { entity: 'ap_case', id: c.id }, { decision: 'held', approvalId: a.id, version: c.version });
+  return true;
+}

@@ -60,16 +60,19 @@ This is the core of what agencies pay for and the heart of the prototype (`src/a
 | `matching` | `decide()` = needs_approval | `needs_approval` | code |
 | `matching` | `decide()` = ready | `ready` | code |
 | `needs_approval` | approver approves | `approved` | human |
-| `needs_approval` | approver rejects | `held` (reason recorded) | human |
+| `needs_approval` | approver rejects | `held` (reason recorded in `decision_log`) | human |
 | `held` / `needs_approval` / `ready` / `approved` | input changed (receipt adjusted, price list edited, account confirmed, correction) | `matching` | code |
+| `accepted_in_sef` | input changed | stays `accepted_in_sef`; only a warning event is recorded | code |
 | `held` | bookkeeper rejects in SEF | `rejected_in_sef` | human |
-| `rejected_in_sef` | corrected invoice / credit note linked | `matching` (version + 1) | code |
+| `held` / `rejected_in_sef` | corrected invoice / credit note linked | `matching` (version + 1) | code |
 | `ready` / `approved` | bookkeeper accepts in SEF | `accepted_in_sef` | human |
 | `ready` / `approved` / `accepted_in_sef` | added to payment batch | `in_payment_batch` | human |
 | `in_payment_batch` | batch marked paid | `paid` | human |
 | any open state | SEF storno / full credit / manual close | `closed` | code / human |
 
-Rules: only `decide()` moves a case into `held`, `needs_approval` or `ready`. Nothing moves a case out of `held` except a new match run on changed inputs. An approval can never act on a `held` case. The transition table is one module with a unit test per row, the way `decide()` is tested today in `test/ap.test.ts`.
+Rules: only `decide()` moves a case into `held`, `needs_approval` or `ready`, with one exception: an approver's explicit rejection moves a `needs_approval` case to `held` (recorded in `decision_log` with the approver as `decided_by`). Nothing moves a held case toward payment except a new match run on changed inputs. An approval can never act on a `held` case. An `accepted_in_sef` case is never re-matched; a changed input only records a warning event. The transition table is one module with a unit test per row, the way `decide()` is tested today in `test/ap.test.ts`.
+
+Decided 2026-12-18 (prototype-like): a rejected approval holds the case; a corrected invoice can be linked from `held` as well as `rejected_in_sef`; an `accepted_in_sef` case only gets a warning on changed inputs.
 
 ## Checks
 
@@ -132,7 +135,7 @@ New checks (T3):
 
 **Size:** L
 
-**Risks / open questions:** re-matching `accepted_in_sef` cases after a price-list edit should only warn, not reopen; document this in the transition table.
+**Risks / open questions:** none open on the transition table. Re-matching `accepted_in_sef` cases after a price-list edit only warns, never reopens (decided 2026-12-18, in the table above).
 
 ### E10-T2 — Pairing by reference
 **Goal:** pair invoices with receipts by supplier PIB + delivery-note number, with human confirmation when unclear.

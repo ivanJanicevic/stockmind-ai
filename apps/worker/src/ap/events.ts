@@ -7,7 +7,7 @@
 
 import { recordEvent } from '../../../../packages/db/src/audit.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
-import { decideCase, lastDecision, matchCase, newMatchRun, pairCase, REMATCHABLE } from './cases.js';
+import { decideCase, holdRejectedApproval, lastDecision, matchCase, newMatchRun, pairCase, REMATCHABLE } from './cases.js';
 import { extractInvoiceJob, extractNoteJob } from './extract.js';
 
 interface Org {
@@ -43,33 +43,42 @@ export const supplierAccountConfirmed = (trx: Tx, { orgId, supplierId }: Org & {
 
 // One case.match per open case of the supplier; returns the job ids. A case
 // whose inputs didn't change keeps its decision (the match job compares the
-// input hash), so a duplicate event changes nothing.
+// input hash), so a duplicate event changes nothing. A case accepted in SEF is
+// not re-matched (decided 2026-12-18): it only gets a warning event.
 async function rematchSupplier(trx: Tx, orgId: string, supplierId: string, type: string): Promise<string[]> {
   await recordEvent(trx, type, { entity: 'supplier', id: supplierId }, {});
+  const accepted = await trx.selectFrom('ap_case').select('id').where('supplier_id', '=', supplierId).where('state', '=', 'accepted_in_sef').orderBy('id').execute();
+  for (const c of accepted) await recordEvent(trx, 'case.input_changed_after_acceptance', { entity: 'ap_case', id: c.id }, { cause: type });
   const cases = await trx.selectFrom('ap_case').select(['id', 'version']).where('supplier_id', '=', supplierId).where('state', 'in', REMATCHABLE).orderBy('id').execute();
   const ids: string[] = [];
   for (const c of cases) ids.push(await matchCase.send(trx, newMatchRun(orgId, c.id, c.version)));
   return ids;
 }
 
-// A bookkeeper linked a corrected invoice / credit note to a case rejected in
-// SEF. Its reading then replaces the case's invoice (version + 1, case.pair).
+// A bookkeeper linked a corrected invoice / credit note to a held case or one
+// rejected in SEF. Its reading then replaces the case's invoice (version + 1,
+// case.pair).
 export async function correctionLinked(trx: Tx, { orgId, caseId, documentId }: Org & { caseId: string; documentId: string }): Promise<string> {
   const c = await trx.selectFrom('ap_case').select(['id', 'state']).where('id', '=', caseId).executeTakeFirst();
-  if (!c || c.state !== 'rejected_in_sef') throw new Error(`case ${caseId}: a correction can only be linked to a case rejected in SEF (it is ${c?.state ?? 'not found'})`);
+  if (!c || (c.state !== 'held' && c.state !== 'rejected_in_sef')) {
+    throw new Error(`case ${caseId}: a correction can only be linked to a held case or one rejected in SEF (it is ${c?.state ?? 'not found'})`);
+  }
   await recordEvent(trx, 'correction.linked', { entity: 'ap_case', id: c.id }, { documentId });
   return extractInvoiceJob.send(trx, { orgId, documentId, correctsCaseId: c.id });
 }
 
 // An approver recorded an approval (the approval row is in this transaction):
 // decide again on the case's last match run. Returns the job id, or null when
-// there is nothing to decide. An approval never acts on a held case, and a
-// rejection changes nothing yet.
+// there is nothing to decide. An approval never acts on a held case. A
+// rejection of a needs_approval case holds it here, in this transaction
+// (holdRejectedApproval: the one move into held that isn't decide()'s).
 export async function approvalRecorded(trx: Tx, { orgId, approvalId }: Org & { approvalId: string }): Promise<string | null> {
-  const a = await trx.selectFrom('approval').select(['id', 'case_id', 'case_version', 'decision']).where('id', '=', approvalId).executeTakeFirstOrThrow();
+  const a = await trx.selectFrom('approval').select(['id', 'case_id', 'case_version', 'decision', 'user_id', 'reason']).where('id', '=', approvalId).executeTakeFirstOrThrow();
   await recordEvent(trx, 'approval.recorded', { entity: 'ap_case', id: a.case_id }, { approvalId: a.id, decision: a.decision });
-  // TODO(E10 open row): whether a rejected approval moves the case to held; for now it stays needs_approval.
-  if (a.decision !== 'approved') return null;
+  if (a.decision === 'rejected') {
+    await holdRejectedApproval(trx, a);
+    return null;
+  }
   const c = await trx.selectFrom('ap_case').select(['id', 'state', 'version']).where('id', '=', a.case_id).executeTakeFirst();
   if (!c || c.state !== 'needs_approval' || c.version !== a.case_version) return null;
   const last = await lastDecision(trx, c.id, c.version);

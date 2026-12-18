@@ -85,6 +85,16 @@ test('register invoices without a document are reported, not paid', () => {
   );
 });
 
+test('a case whose Invoice Clerk failed has its document, so it is not reported missing', () => {
+  const cases = [...runDesk().values()];
+  const unread = cases.find((c) => c.invoice!.invoiceNumber.value === 'F-OPT-2026-0931')!;
+  delete unread.invoice;
+  const read = cases.filter((c) => c.invoice).map((c) => c.invoice!.invoiceNumber.value);
+  const missing = (texts: string[]) => missingDocuments(purchases, read, texts).map((m) => [m.invoiceNo, toRsdNumber(m.totalInclVat)]);
+  assert.deepEqual(missing([unread.invoiceText]), [['R-47/2026', 8668], ['F-ZP-2026-01262', 44040], ['F-MD-2026-55390', 15523.2]]);
+  assert.deepEqual(missing([]).map(([no]) => no), ['R-47/2026', 'F-OPT-2026-0931', 'F-ZP-2026-01262', 'F-MD-2026-55390']); // without the text it would be
+});
+
 // A held invoice replaced by the supplier's corrected invoice (see submitCorrection).
 function corrected(pdfText: string): ApCase {
   const c = runDesk().get('F-OPT-2026-0988')!;

@@ -10,8 +10,7 @@
 // injected provider builds the input itself from the subject (the supplier,
 // loadMapItemsInput) and renders mapItems with it.
 
-import { createHash } from 'node:crypto';
-
+import { promptHash } from '../../../packages/agents/src/prompt.js';
 import { mapItems, verifyItemProposals, type MapItemsInput, type MapItemsOutput } from '../../../packages/agents/src/tasks/map_items.js';
 import { loadMapItemsInput, recordItemProposals } from '../../../packages/db/src/repositories/items.js';
 import type { Tx } from '../../../packages/db/src/tx.js';
@@ -33,11 +32,9 @@ export function parseMapItemsPayload(data: unknown): MapItemsPayload {
   return { orgId: d.orgId as string, companyId: d.companyId as string, supplierId: d.supplierId as string, date: d.date as string, inputHash: d.inputHash as string };
 }
 
-// Hash of exactly what the model sees, so the same open rows are never sent twice.
-export const mapItemsInputHash = (input: MapItemsInput) => {
-  const { system, user } = mapItems.render(input);
-  return createHash('sha256').update(`${mapItems.version}\n${system}\n${user}`).digest('hex');
-};
+// Hash of exactly what the model sees (promptHash, E02-T4, so replay() accepts
+// the stored answer), so the same open rows are never sent twice.
+export const mapItemsInputHash = (input: MapItemsInput) => promptHash(mapItems, input);
 
 export interface MapItemsJobOptions {
   provider: Provider<MapItemsOutput>;

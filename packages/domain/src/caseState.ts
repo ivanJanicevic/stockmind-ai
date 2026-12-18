@@ -1,12 +1,16 @@
 // The `ap_case` state machine from E10 (docs/roadmap/epics/E10-ap-pipeline.md).
 // Pure data: the table below is the only source of allowed transitions, and
 // `transition` only looks it up. Only `decide()` may produce the `decide_*`
-// events, so only `decide()` moves a case into held / needs_approval / ready.
+// events, so only `decide()` moves a case into held / needs_approval / ready,
+// with one exception: an approver's explicit rejection (`approval_rejected`)
+// moves a `needs_approval` case to `held`.
 //
-// Left out on purpose (open in E10, need a product decision, see E03 plan D10):
-// - re-matching an `accepted_in_sef` case on changed inputs (E10-T1 suggests a
-//   warning instead of reopening);
-// - whether a rejected approval moves a `needs_approval` case to `held`.
+// Decided 2026-12-18 (the three rows E10 left open, prototype-like):
+// - a rejected approval moves a `needs_approval` case to `held`;
+// - a corrected invoice can be linked from `held` as well as `rejected_in_sef`
+//   (`correction_linked` → `matching`, version + 1);
+// - an `accepted_in_sef` case is not re-matched on `input_changed`: there is
+//   no such row; the pipeline only records a warning event.
 
 export type CaseState =
   | 'awaiting_receipt'
@@ -41,7 +45,7 @@ export type CaseEvent =
   | 'decide_needs_approval'
   | 'decide_ready'
   | 'approval_granted'
-  | 'approval_rejected' // no transition yet: open in E10 (see top)
+  | 'approval_rejected' // an approver's explicit rejection: needs_approval → held
   | 'input_changed' // receipt adjusted, price list edited, account confirmed, correction
   | 'sef_rejected'
   | 'correction_linked' // corrected invoice / credit note linked (version + 1)
@@ -73,8 +77,8 @@ export const CASE_TRANSITIONS: CaseTransitions = {
     decide_ready: 'ready',
     ...close,
   },
-  held: { ...inputChanged, sef_rejected: 'rejected_in_sef', ...close },
-  needs_approval: { approval_granted: 'approved', ...inputChanged, ...close },
+  held: { ...inputChanged, sef_rejected: 'rejected_in_sef', correction_linked: 'matching', ...close },
+  needs_approval: { approval_granted: 'approved', approval_rejected: 'held', ...inputChanged, ...close },
   approved: { ...inputChanged, sef_accepted: 'accepted_in_sef', added_to_batch: 'in_payment_batch', ...close },
   ready: { ...inputChanged, sef_accepted: 'accepted_in_sef', added_to_batch: 'in_payment_batch', ...close },
   accepted_in_sef: { added_to_batch: 'in_payment_batch', ...close },

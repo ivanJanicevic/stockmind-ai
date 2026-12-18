@@ -595,6 +595,7 @@ export interface CheckResultTable {
   case_id: string;
   case_version: number;
   match_run_id: string;
+  ordinal: number; // position of the check in its match run
   name: string;
   ok: boolean;
   blocking: boolean;

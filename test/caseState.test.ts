@@ -36,12 +36,14 @@ const ROWS: [CaseFrom, CaseEvent, CaseState][] = [
   ['matching', 'decide_needs_approval', 'needs_approval'],
   ['matching', 'decide_ready', 'ready'],
   ['needs_approval', 'approval_granted', 'approved'],
+  ['needs_approval', 'approval_rejected', 'held'],
   ['held', 'input_changed', 'matching'],
   ['needs_approval', 'input_changed', 'matching'],
   ['ready', 'input_changed', 'matching'],
   ['approved', 'input_changed', 'matching'],
   ['held', 'sef_rejected', 'rejected_in_sef'],
   ['rejected_in_sef', 'correction_linked', 'matching'],
+  ['held', 'correction_linked', 'matching'],
   ['ready', 'sef_accepted', 'accepted_in_sef'],
   ['approved', 'sef_accepted', 'accepted_in_sef'],
   ['ready', 'added_to_batch', 'in_payment_batch'],
@@ -90,10 +92,19 @@ test('terminal states have no transitions', () => {
   assert.deepEqual(CASE_TRANSITIONS.closed, {});
 });
 
-// E10 leaves these two rows open (see E10-T1 "Risks / open questions" and its
-// `needs_approval --approver rejects--> held` row); E03 plan D10 says leave
-// them out until there is a product decision.
-test('the two rows E10 leaves open are not allowed', () => {
-  assert.equal(transition('accepted_in_sef', 'input_changed').ok, false);
-  assert.equal(transition('needs_approval', 'approval_rejected').ok, false);
+// The three rows E10 left open, decided 2026-12-18 (prototype-like).
+test('a rejected approval holds the case', () => {
+  assert.deepEqual(transition('needs_approval', 'approval_rejected'), { ok: true, state: 'held' });
+  assert.equal(transition('held', 'approval_rejected').ok, false);
+  assert.equal(transition('ready', 'approval_rejected').ok, false);
+});
+
+test('a correction links from held as well as rejected_in_sef', () => {
+  assert.deepEqual(transition('held', 'correction_linked'), { ok: true, state: 'matching' });
+  assert.deepEqual(transition('rejected_in_sef', 'correction_linked'), { ok: true, state: 'matching' });
+  assert.equal(transition('ready', 'correction_linked').ok, false);
+});
+
+test('an accepted_in_sef case is not re-matched on a changed input', () => {
+  assert.deepEqual(transition('accepted_in_sef', 'input_changed'), { ok: false, error: 'no transition from accepted_in_sef on input_changed' });
 });

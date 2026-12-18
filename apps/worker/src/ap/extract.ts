@@ -13,8 +13,7 @@
 //   budget, retries   needs_manual_reading (fail closed)
 //   used up
 
-import { createHash } from 'node:crypto';
-
+import { promptHash } from '../../../../packages/agents/src/prompt.js';
 import type { AgentErrorKind, AgentResult, AgentRunContext, AgentTask } from '../../../../packages/agents/src/runtime.js';
 import type { DocumentInput } from '../../../../packages/agents/src/tasks/shared.js';
 import { extractInvoice } from '../../../../packages/agents/src/tasks/extract_invoice.js';
@@ -55,8 +54,6 @@ class RetryableAgentError extends Error {
   }
 }
 
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-
 async function loadDocument(trx: Tx, orgId: string, documentId: string, task: AgentTask<DocumentInput, unknown>): Promise<Loaded> {
   const doc = await trx.selectFrom('document').select(['id', 'company_id', 'original_name']).where('id', '=', documentId).executeTakeFirstOrThrow();
   const rows = await trx.selectFrom('document_text').select(['layer', 'text']).where('document_id', '=', doc.id).orderBy('line_no').execute();
@@ -70,7 +67,10 @@ async function loadDocument(trx: Tx, orgId: string, documentId: string, task: Ag
           .join('\n'),
       }
     : null;
-  const inputHash = sha256(JSON.stringify({ task: task.version, ...(input ? task.render(input) : { file: doc.id }) }));
+  // promptHash (E02-T4), so replay() accepts the stored answer. A document with
+  // no text layer yet is never sent; its call is keyed by the prompt of an
+  // empty text, which changes once the text arrives.
+  const inputHash = promptHash(task, input ?? { file: doc.original_name ?? doc.id, text: '' });
   const earlier = await trx
     .selectFrom('agent_call')
     .select((eb) => eb.fn.countAll<string>().as('n'))
