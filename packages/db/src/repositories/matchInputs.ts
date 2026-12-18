@@ -8,9 +8,12 @@
 //              quotes (and PIB), so verifyNote still checks every value
 //              against the printed note. The note is never replaced;
 //   priceLines purchase_register_line rows with invoice_no = registerNo;
+//              registerRef cites the purchase_register_line table;
 //   supplier   the supplier with the invoice's PIB and its confirmed account,
 //              both valid on the delivery date ('' when there is no such
-//              account, so the bank_account check holds the invoice);
+//              account, so the bank_account check holds the invoice), citing
+//              the supplier row and the account row (the supplier row when
+//              there is no account); masterRef cites the supplier table;
 //   payer      the company and its default confirmed account;
 //   policy     company.approval_policy (revived by the codec), checked.
 // null when the case isn't visible.
@@ -100,7 +103,9 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
     invoice: { doc: invoiceDoc, text: await documentText(trx, c.invoice_document_id), ref: await documentRef(trx, c.invoice_document_id), registerNo },
     receipt: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
     priceLines,
+    registerRef: { locator: { kind: 'row', table: 'purchase_register_line', id: '' } },
     supplier: await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day),
+    masterRef: { locator: { kind: 'row', table: 'supplier', id: '' } },
     payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
     policy: policyOf(company.approval_policy, `company ${c.company_id} approval_policy`),
   };
@@ -137,7 +142,7 @@ async function documentRef(trx: Tx, documentId: string): Promise<SourceRef> {
 async function supplierOn(trx: Tx, companyId: string, pib: string, day: string): Promise<Supplier | undefined> {
   const s = await trx
     .selectFrom('supplier')
-    .select(['id', 'name', 'pib', 'emails', 'phone'])
+    .select(['id', 'version', 'name', 'pib', 'emails', 'phone'])
     .where('company_id', '=', companyId)
     .where('pib', '=', pib)
     .where('valid_from', '<=', day)
@@ -147,14 +152,23 @@ async function supplierOn(trx: Tx, companyId: string, pib: string, day: string):
   if (!s) return undefined;
   const account = await trx
     .selectFrom('supplier_bank_account')
-    .select('account_number')
+    .select(['id', 'version', 'account_number'])
     .where('supplier_id', '=', s.id)
     .where('status', '=', 'confirmed')
     .where('valid_from', '<=', day)
     .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
     .orderBy('valid_from', 'desc')
     .executeTakeFirst();
-  return { naziv: s.name, pib: s.pib, racun: account?.account_number ?? '', email: s.emails[0] ?? '', telefon: s.phone ?? '' };
+  const source: SourceRef = { locator: { kind: 'row', table: 'supplier', id: s.id, version: s.version } };
+  return {
+    naziv: s.name,
+    pib: s.pib,
+    racun: account?.account_number ?? '',
+    email: s.emails[0] ?? '',
+    telefon: s.phone ?? '',
+    source,
+    accountSource: account ? { locator: { kind: 'row', table: 'supplier_bank_account', id: account.id, version: account.version } } : source,
+  };
 }
 
 // The stored policy as written by toJsonb: amounts revived to Minor.

@@ -54,9 +54,9 @@ function twoLocations(): { ds: Dataset; lots: NoteLot[] } {
     sales,
     purchases: [{ line: 2, source: ref(FILES.purchases, 2), date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-A', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: new Decimal(50), price: new Decimal(50), vatRate: 20, totalInclVat: toMinor(3000) }],
     costs: [],
-    products: [{ code: 1, name: 'Sok', price: new Decimal(120), vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }],
-    materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
-    recipes: new Map([[1, [{ material: 'Sok 0,2 l', qty: 1 }]]]),
+    products: [{ code: 1, source: ref(FILES.products), name: 'Sok', price: new Decimal(120), vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }],
+    materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', source: ref(FILES.recipes), noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
+    recipes: new Map([[1, [{ material: 'Sok 0,2 l', source: ref(FILES.recipes), qty: 1 }]]]),
   };
   const lot = (locationId: string, quantity: number): NoteLot => ({ locationId, noteNo: `OT-${locationId}`, deliveryDate: start, code: 'S-1', quantity: new Decimal(quantity), expiryDate: '2027-06-01', source: ref('test') });
   return { ds: t, lots: [lot('A', 20), lot('B', 30)] };

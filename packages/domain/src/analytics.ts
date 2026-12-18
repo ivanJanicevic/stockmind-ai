@@ -2,7 +2,7 @@
 // interpret these rows; every figure they may mention comes from here, and
 // every row lists the source lines it was computed from.
 
-import { chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
+import { chronological, salesSpan, type Dataset, type Material, type Purchase } from './dataset.js';
 import { addDays, daysBetween } from './dates.js';
 import { Decimal, minor, netOf, round2, sumMinor, toDecimal, toMinor, toRsdNumber, type Minor } from './money.js';
 import { spanRef, uniqueRefs, type SourceRef } from './sources.js';
@@ -129,8 +129,8 @@ export function weeklyTrend(ds: Dataset): TrendRow[] {
       changePct,
       priceUnchanged,
       flagged: first >= 20 && changePct !== null && changePct <= -50 && priceUnchanged,
-      // No sales: the zero comes from the whole POS export.
-      sources: rows.length ? spanRef(rows, `code ${p.code}`) : [ref(FILES.sales)],
+      // No sales: the zeros are cited to the product itself.
+      sources: rows.length ? spanRef(rows, `code ${p.code}`) : [p.source],
     };
   });
 }
@@ -198,6 +198,7 @@ export function unitMargins(ds: Dataset, split = splitDate(ds)): MarginRow[] {
   const beforeDate = addDays(split, -1);
   const endDate = salesSpan(ds.sales).last;
   return ds.products.map((p) => {
+    const recipe = ds.recipes.get(p.code) ?? [];
     const netPrice = netOf(p.price, p.vatRate);
     const before = unitCost(ds, p.code, beforeDate);
     const after = unitCost(ds, p.code, endDate);
@@ -214,8 +215,8 @@ export function unitMargins(ds: Dataset, split = splitDate(ds)): MarginRow[] {
       marginAfterPct: round2(marginAfterPct),
       // Only compare when every ingredient had a purchase price on both dates.
       flagged: !before.missing.length && !after.missing.length && marginBeforePct.minus(marginAfterPct).gte(1),
-      // No recipe or no purchase price: the gap is in the recipes.
-      sources: uniqueRefs([...before.sources, ...after.sources, ...(before.sources.length || after.sources.length ? [] : [ref(FILES.recipes)])]),
+      // No purchase price: the gap is in the recipe lines; no recipe: in the product.
+      sources: uniqueRefs([...before.sources, ...after.sources, ...(before.sources.length || after.sources.length ? [] : recipe.length ? recipe.map((c) => c.source) : [p.source])]),
     };
   });
 }

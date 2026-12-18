@@ -3,7 +3,7 @@
 // row carries its sources, and anything the data can't support is reported as
 // missing instead of being estimated.
 
-import { atLocation, chronological, FILES, ref, salesSpan, type Dataset, type Material, type Purchase, type Sale } from './dataset.js';
+import { atLocation, chronological, salesSpan, type Dataset, type Material, type Purchase, type Sale } from './dataset.js';
 import { unitCost } from './analytics.js';
 import { addDays, daysBetween } from './dates.js';
 import { Decimal, minor, netOf, round2, toMinor, toRsdNumber, ZERO, type Minor } from './money.js';
@@ -189,8 +189,8 @@ export function periodComparison(ds: Dataset): { rows: ComparisonRow[]; monthly:
       latest,
       changePct,
       flag,
-      // No sales in either week: the zeros come from the whole POS export.
-      sources: prev || last ? [prev?.source, last?.source].filter((s): s is SourceRef => !!s) : [ref(FILES.sales)],
+      // No sales in either week: the zeros are cited to the product itself.
+      sources: prev || last ? [prev?.source, last?.source].filter((s): s is SourceRef => !!s) : [p.source],
     };
   });
   return { rows, monthly };
@@ -273,8 +273,15 @@ export function demandStats(byDay: Map<string, number> | undefined, asOf: string
   return { avgDaily: avg, cv: avg > 0 ? sd / avg : null, days: windowDays };
 }
 
-// Recipe consumption of every sale, as cited by lot and replenishment rows.
-const RECIPE_USE = ref(`${FILES.sales} (recipe use, ${FILES.recipes})`);
+// Recipe consumption of a material up to `asOf`, as cited by lot and
+// replenishment rows: the sales of every product whose recipe uses it (one
+// span) and those recipe lines.
+function recipeUse(ds: Dataset, material: string, asOf: string): SourceRef[] {
+  const parts = [...ds.recipes].flatMap(([code, components]) => components.filter((c) => c.material === material).map((c) => ({ code, source: c.source })));
+  const codes = new Set(parts.map((p) => p.code));
+  const sales = chronological(ds.sales).filter((s) => codes.has(s.code) && s.businessDay <= asOf);
+  return uniqueRefs([...spanRef(sales, 'recipe use'), ...parts.map((p) => p.source)]);
+}
 
 export type LotStatus = 'used_up' | 'expired_on_arrival' | 'expired_unsold' | 'at_risk' | 'ok' | 'beyond_horizon' | 'unknown_expiry';
 
@@ -325,6 +332,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = salesSpan(ds.sales).las
     const { material, locationId } = group[0]!;
     const m = ds.materials.get(material)!;
     const demand = demandOf(locationId);
+    const use = recipeUse(atLocation(ds, locationId), material, asOf);
     const own = group.map((l) => ({ ...l, left: l.quantity, usedByAsOf: 0, projectedSold: 0 }));
     const order = () =>
       own
@@ -389,7 +397,7 @@ export function lotRisk(ds: Dataset, lots: Lot[], asOf = salesSpan(ds.sales).las
         projectedLeftover: leftover === null ? null : round2(leftover),
         costAtRisk: leftover ? toMinor(unitCostNow.times(leftover)) : null,
         kind: forecast ? 'forecast' : 'fact',
-        sources: [l.source, RECIPE_USE],
+        sources: [l.source, ...use],
       });
     }
   }
@@ -468,8 +476,10 @@ export function promotionCandidates(ds: Dataset, lotRows: LotRow[]): PromotionRo
 export interface PlanningParams {
   synthetic: boolean;
   leadTimeDays: Record<string, number>; // per supplier name (as in the purchase register)
+  leadTimeSources: Record<string, SourceRef>; // where each lead time comes from, same keys
   safetyStockDays: number;
   reviewPeriodDays: number;
+  source: SourceRef; // where safety stock and review period come from
 }
 
 export interface ReplenishmentRow {
@@ -510,7 +520,7 @@ export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningPa
           const supplier = latest?.supplier ?? '?';
           const lead = params?.leadTimeDays[supplier] ?? null;
           const missing = ['physical stock count (book stock is deliveries − recipe use)'];
-          if (params?.synthetic) missing.push(`real lead time and safety stock (${FILES.planning} is synthetic)`);
+          if (params?.synthetic) missing.push('real lead time and safety stock (the planning parameters are synthetic)');
           if (lead === null) missing.push(`lead time for ${supplier}`);
           if (!params) missing.push('safety stock and review period');
           if (uncovered.get(m.key)) missing.push(`${m.noteName}: ${round2(uncovered.get(m.key)!)} ${m.unit} sold without a recorded delivery`);
@@ -546,7 +556,9 @@ export function replenishment(ds: Dataset, lotRows: LotRow[], params: PlanningPa
             missing,
             kind: orderQuantity === null ? 'forecast' : 'recommendation',
             // No lots (never delivered): the demand side is still sourced.
-            sources: lots.length || lead !== null ? uniqueRefs([...lots.flatMap((l) => l.sources), ...(lead !== null ? [ref(FILES.planning)] : [])]).slice(0, 7) : [RECIPE_USE],
+            sources: lots.length || lead !== null
+              ? uniqueRefs([...lots.flatMap((l) => l.sources), ...(lead !== null && params ? [params.leadTimeSources[supplier] ?? params.source, params.source] : [])]).slice(0, 7)
+              : recipeUse(ds, m.key, asOf),
           };
         });
 }

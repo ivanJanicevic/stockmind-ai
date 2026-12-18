@@ -9,7 +9,9 @@
 //   purchases  every register line up to `to`: the price in force and the
 //              book stock depend on deliveries before the period;
 //   costs      the months that overlap the period;
-//   products, materials (items + supplier codes), recipes: valid on `to`.
+//   products, materials (items + supplier codes), recipes: valid on `to`,
+//              each citing its master-data row and version:
+//              { locator: { kind: 'row', table, id: <uuid>, version } }.
 
 import type { Selectable } from 'kysely';
 
@@ -133,18 +135,26 @@ export async function loadDataset(trx: Tx, companyId: string, locationId: string
   const products: Product[] = (
     await trx
       .selectFrom('product')
-      .select(['code', 'name', 'price', 'vat_rate', 'product_group', 'note_name'])
+      .select(['id', 'version', 'code', 'name', 'price', 'vat_rate', 'product_group', 'note_name'])
       .where('company_id', '=', companyId)
       .where('valid_from', '<=', to)
       .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', to)]))
       .execute()
   )
-    .map((p) => ({ code: Number(p.code), name: p.name, price: p.price, vatRate: p.vat_rate.toNumber(), group: p.product_group, noteName: p.note_name }))
+    .map((p): Product => ({
+      code: Number(p.code),
+      source: { locator: { kind: 'row', table: 'product', id: p.id, version: p.version } },
+      name: p.name,
+      price: p.price,
+      vatRate: p.vat_rate.toNumber(),
+      group: p.product_group,
+      noteName: p.note_name,
+    }))
     .sort((a, b) => a.code - b.code);
 
   const items = await trx
     .selectFrom('item')
-    .select(['id', 'code', 'name', 'note_name', 'recipe_unit', 'recipe_factor'])
+    .select(['id', 'version', 'code', 'name', 'note_name', 'recipe_unit', 'recipe_factor'])
     .where('company_id', '=', companyId)
     .where('valid_from', '<=', to)
     .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', to)]))
@@ -162,7 +172,14 @@ export async function loadDataset(trx: Tx, companyId: string, locationId: string
   const materials = new Map<string, Material>();
   for (const it of items) {
     const supplierCodes = [...new Set(codes.filter((c) => c.item_id === it.id).map((c) => c.supplier_code))];
-    materials.set(it.code, { key: it.code, noteName: it.note_name ?? it.name, unit: it.recipe_unit, factor: it.recipe_factor.toNumber(), supplierCodes });
+    materials.set(it.code, {
+      key: it.code,
+      source: { locator: { kind: 'row', table: 'item', id: it.id, version: it.version } },
+      noteName: it.note_name ?? it.name,
+      unit: it.recipe_unit,
+      factor: it.recipe_factor.toNumber(),
+      supplierCodes,
+    });
   }
 
   // Recipe lines point at the product and item rows they were written for.
@@ -170,7 +187,7 @@ export async function loadDataset(trx: Tx, companyId: string, locationId: string
     .selectFrom('recipe_line as r')
     .innerJoin('product as p', 'p.id', 'r.product_id')
     .innerJoin('item as it', 'it.id', 'r.item_id')
-    .select(['p.code as product_code', 'it.code as item_code', 'r.quantity'])
+    .select(['r.id', 'r.version', 'p.code as product_code', 'it.code as item_code', 'r.quantity'])
     .where('p.company_id', '=', companyId)
     .where('r.valid_from', '<=', to)
     .where((eb) => eb.or([eb('r.valid_to', 'is', null), eb('r.valid_to', '>=', to)]))
@@ -181,7 +198,7 @@ export async function loadDataset(trx: Tx, companyId: string, locationId: string
   for (const r of recipeRows) {
     const code = Number(r.product_code);
     const parts = recipes.get(code) ?? [];
-    parts.push({ material: r.item_code, qty: r.quantity.toNumber() });
+    parts.push({ material: r.item_code, source: { locator: { kind: 'row', table: 'recipe_line', id: r.id, version: r.version } }, qty: r.quantity.toNumber() });
     recipes.set(code, parts);
   }
 

@@ -2,7 +2,7 @@
 // delivery note and the agreed purchase prices, then the payment decision.
 // All of this is deterministic; the clerk agents only read the documents.
 
-import { FILES, ref, type Purchase } from './dataset.js';
+import type { Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
 import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, toMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
 import { compact } from './parsing.js';
@@ -68,6 +68,8 @@ export interface Supplier {
   racun: string;
   email: string;
   telefon: string;
+  source: SourceRef; // the supplier's master record
+  accountSource: SourceRef; // where `racun` comes from (the master record, later its bank account row)
 }
 
 export interface Master {
@@ -100,10 +102,14 @@ export interface MatchInput {
   invoice: { doc: InvoiceDoc; text: string; ref: SourceRef; registerNo: string };
   // Our confirmed receiving record; for now the delivery note as read.
   receipt: { doc: NoteDoc; text: string; ref: SourceRef };
-  // Agreed price lines for this invoice (for now its purchase register rows).
+  // Agreed price lines for this invoice (for now its purchase register rows),
+  // and the register as a whole (cited for whether the invoice is in it).
   priceLines: Purchase[];
-  // Master record of the supplier with the invoice's PIB, if any.
+  registerRef: SourceRef;
+  // Master record of the supplier with the invoice's PIB, if any, and the
+  // supplier master as a whole (cited when the PIB isn't in it).
   supplier: Supplier | undefined;
+  masterRef: SourceRef;
   payer: Master['platilac']; // the paying company; not used by any check yet
   policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'>;
 }
@@ -113,7 +119,7 @@ const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : 
 
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
-export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }: MatchInput): Check[] {
+export function matchInvoice({ invoice, receipt, priceLines, registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
   const inv = invoice.doc;
   const note = receipt.doc;
   const invSrc = invoice.ref;
@@ -128,12 +134,12 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
   add('note_sources', !noteProblems.length, noteProblems.join('; ') || 'every extracted value matches a quote in the delivery note', [noteSrc]);
 
-  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, ref(FILES.suppliers)]);
+  add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, supplier?.source ?? masterRef]);
   add(
     'bank_account',
     !!supplier && validateAccount(inv.supplierAccount.value) && normalizeAccount(inv.supplierAccount.value) === normalizeAccount(supplier.racun),
     supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
-    [invSrc, ref(FILES.suppliers)]
+    [invSrc, supplier?.accountSource ?? masterRef]
   );
   add('same_supplier', compact(note.supplierPib.value) === compact(inv.supplierPib.value), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${note.supplierPib.value}`, [invSrc, noteSrc]);
   add('note_reference', compact(inv.deliveryNote.value) === compact(note.noteNumber.value), `invoice refers to ${inv.deliveryNote.value}, delivery note is ${note.noteNumber.value}`, [invSrc, noteSrc]);
@@ -142,20 +148,20 @@ export function matchInvoice({ invoice, receipt, priceLines, supplier, policy }:
   // replaces; its own number may be new or the same.
   const registerNo = invoice.registerNo;
   const register = priceLines;
-  add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [ref(FILES.purchases)]);
+  add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [registerRef]);
 
   // Dates are cross-checked, not just found somewhere in the document: the
   // delivery date must be the register's receipt date (it drives the expiry
   // check) and the due date can't be before the issue date.
   if (register[0]) {
-    add('delivery_date', note.deliveryDate.value === register[0].date, `delivery note dated ${note.deliveryDate.value}, received ${register[0].date} in the purchase register`, [noteSrc, ref(FILES.purchases, register[0].line)]);
+    add('delivery_date', note.deliveryDate.value === register[0].date, `delivery note dated ${note.deliveryDate.value}, received ${register[0].date} in the purchase register`, [noteSrc, register[0].source]);
   }
   add('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
 
   for (const line of inv.lines) {
     const delivered = note.lines.find((n) => n.code === line.code);
     const agreed = register.find((p) => p.supplierCode === line.code);
-    const lineRef = [invSrc, ...(delivered ? [noteSrc] : []), ...(agreed ? [ref(FILES.purchases, agreed.line)] : [])];
+    const lineRef = [invSrc, ...(delivered ? [noteSrc] : []), ...(agreed ? [agreed.source] : [])];
     const label = `${line.code} ${line.name}`;
 
     if (!delivered) {
@@ -253,7 +259,7 @@ export function missingDocuments(purchases: Purchase[], invoiceNos: string[]): M
         supplier: rows[0]!.supplier,
         date: rows[0]!.date,
         totalInclVat: sumMinor(rows.map((p) => p.totalInclVat)),
-        sources: rows.map((p) => ref(FILES.purchases, p.line)),
+        sources: rows.map((p) => p.source),
       };
     });
 }

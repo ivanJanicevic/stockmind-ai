@@ -8,10 +8,10 @@ import { readdirSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 
 import { periodResult, priceChanges, stockCheck, unitMargins, weeklyTrend } from '../../domain/src/analytics.js';
-import { blockingFailures, findSupplier, MATCH_DEFAULTS, matchInvoice, registerLines, type Check, type Policy } from '../../domain/src/ap.js';
+import { blockingFailures, findSupplier, MATCH_DEFAULTS, matchInvoice, registerLines, type Check, type Policy, type Supplier } from '../../domain/src/ap.js';
 import { textRef, type Dataset } from '../../domain/src/dataset.js';
 import { toMinor, toRsdNumber } from '../../domain/src/money.js';
-import { buildLots, lotRisk, periodComparison, productProfit, replenishment, salesByPeriod, type NoteLot } from '../../domain/src/planning.js';
+import { buildLots, lotRisk, periodComparison, productProfit, promotionCandidates, replenishment, salesByPeriod, type NoteLot } from '../../domain/src/planning.js';
 import { formatRef, type SourceRef } from '../../domain/src/sources.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
 import {
@@ -51,6 +51,13 @@ const sameRows = (db: readonly unknown[], file: readonly unknown[], what: string
 
 const isDbRow = (ref: SourceRef, table: string) =>
   ref.locator.kind === 'row' && ref.locator.table === table && UUID.test(ref.locator.id) && UUID.test(ref.documentId ?? '');
+// A master-data row: no document, a uuid and the row's version.
+const isMasterRow = (ref: SourceRef, table: string) =>
+  ref.locator.kind === 'row' && ref.locator.table === table && UUID.test(ref.locator.id) && typeof ref.locator.version === 'number';
+// A fixture-file ref ("nabavne_cene.csv:45", "dobavljaci.json"); \b also
+// catches a file name followed by a note.
+const isFileRef = (ref: SourceRef) => ref.locator.kind === 'row' && /\.(csv|json)\b/.test(ref.locator.table);
+const contact = (s: Supplier | undefined) => s && { naziv: s.naziv, pib: s.pib, racun: s.racun, email: s.email, telefon: s.telefon };
 
 describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, () => {
   let t: TestDatabase;
@@ -69,6 +76,12 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
     });
   });
   after(() => t?.drop());
+
+  // Lots from the confirmed receipts.
+  const dbNoteLots = (): NoteLot[] =>
+    [...inputs.values()].flatMap(({ receipt }) =>
+      receipt.doc.lines.map((l) => ({ locationId: demo.locationId, noteNo: receipt.doc.noteNumber.value, deliveryDate: receipt.doc.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: receipt.ref }))
+    );
 
   test('every sale, purchase and cost cites its database row', () => {
     assert.ok(db, 'dataset loaded');
@@ -165,15 +178,18 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
 
   test('planning parameters are the synthetic ones from planiranje.json', async () => {
     const params = await withTenant(t.app, demo.orgId, (trx) => loadPlanningParams(trx, demo.companyId));
-    assert.deepEqual(params, loadFilePlanningParams());
+    const { source, leadTimeSources, ...values } = params!;
+    const { source: _fileSource, leadTimeSources: _fileLeadTimeSources, ...fileValues } = loadFilePlanningParams()!;
+    assert.deepEqual(values, fileValues);
     assert.equal(params!.synthetic, true);
+    assert.ok(isMasterRow(source, 'planning_params'));
+    assert.deepEqual(Object.keys(leadTimeSources).sort(), Object.keys(values.leadTimeDays).sort());
+    assert.ok(Object.values(leadTimeSources).every((r) => isMasterRow(r, 'planning_params')));
   });
 
   test('lots and replenishment from confirmed receipts give the same figures as from delivery notes', async () => {
     // Lots from the confirmed receipts (database) and from the delivery notes as read (files).
-    const dbLots: NoteLot[] = [...inputs.values()].flatMap(({ receipt }) =>
-      receipt.doc.lines.map((l) => ({ locationId: demo.locationId, noteNo: receipt.doc.noteNumber.value, deliveryDate: receipt.doc.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: receipt.ref }))
-    );
+    const dbLots = dbNoteLots();
     const fileLots: NoteLot[] = loadCases(readdirSync(DATA_DIR + 'text')).flatMap((c) => {
       const n = idealNote(c.noteText);
       return n.lines.map((l) => ({ locationId: DEFAULT_LOCATION.id, noteNo: n.noteNumber.value, deliveryDate: n.deliveryDate.value, code: l.code, quantity: l.quantity, expiryDate: l.expiryDate, source: textRef(`text/${c.noteFile}`, l.quote) }));
@@ -207,7 +223,7 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
       assert.equal(fromDb.invoice.registerNo, fromFiles.invoice.registerNo);
       sameRows(fromDb.priceLines, registerLines(file.purchases, fromFiles.invoice.registerNo), `case ${c.id} price lines`);
       const s = findSupplier(master, c.invoice.supplierPib.value);
-      assert.deepEqual(fromDb.supplier, s && { naziv: s.naziv, pib: s.pib, racun: s.racun, email: s.email, telefon: s.telefon }, `case ${c.id} supplier`);
+      assert.deepEqual(contact(fromDb.supplier), contact(s), `case ${c.id} supplier`);
       assert.deepEqual(fromDb.payer, { naziv: master.platilac.naziv, pib: master.platilac.pib, racun: master.platilac.racun });
       assert.deepEqual(fromDb.policy, POLICY);
       assert.deepEqual(strip(matchInvoice(fromDb)), strip(matchInvoice(fromFiles)), `case ${c.id} checks`);
@@ -230,6 +246,36 @@ describe('repositories on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, ()
       assert.ok(m.priceLines.every((p) => isDbRow(p.source, 'purchase_register_line')), `case ${ref} price lines`);
       assert.ok(matchInvoice(m).every((x) => x.sources.length > 0), `case ${ref} check sources`);
     }
+  });
+
+  test('no check, analytics row or planning row cites a fixture file', async () => {
+    assert.ok(db.products.every((p) => isMasterRow(p.source, 'product')));
+    assert.ok([...db.materials.values()].every((m) => isMasterRow(m.source, 'item')));
+    assert.ok([...db.recipes.values()].flat().every((c) => isMasterRow(c.source, 'recipe_line')));
+    for (const [ref, m] of inputs) {
+      assert.ok(!m.supplier || (isMasterRow(m.supplier.source, 'supplier') && isMasterRow(m.supplier.accountSource, 'supplier_bank_account')), `case ${ref} supplier`);
+    }
+
+    const params = await withTenant(t.app, demo.orgId, (trx) => loadPlanningParams(trx, demo.companyId));
+    const { rows: lots, uncovered } = lotRisk(db, buildLots(db, dbNoteLots(), demo.locationId).lots);
+    const rows: { sources: SourceRef[] }[] = [
+      ...[...inputs.values()].flatMap((m) => matchInvoice(m)),
+      ...stockCheck(db),
+      ...weeklyTrend(db),
+      ...priceChanges(db),
+      ...unitMargins(db),
+      ...periodResult(db).pnl,
+      ...periodResult(db).costChanges,
+      ...productProfit(db),
+      ...periodComparison(db).rows,
+      ...lots,
+      ...promotionCandidates(db, lots),
+      ...replenishment(db, lots, params, uncovered),
+      ...replenishment(db, lots, null, uncovered),
+    ];
+    const fileRefs = rows.flatMap((r) => r.sources).filter(isFileRef).map(formatRef);
+    assert.deepEqual([...new Set(fileRefs)], []);
+    assert.ok(!salesByPeriod(db).some((r) => isFileRef(r.source)));
   });
 
   test('another tenant sees nothing', async () => {
