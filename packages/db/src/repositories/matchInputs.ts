@@ -1,0 +1,183 @@
+// The three-way match inputs of one AP case, from the database:
+//   invoice    its extraction payload (ap_case.invoice_extraction_id, else the
+//              latest invoice extraction of the document) and the text it was
+//              read from; registerNo = ap_case.register_no (the original's
+//              number for a corrected invoice);
+//   receipt    our confirmed receiving record: its lines, number and date,
+//              with the delivery note's text and the note extraction's header
+//              quotes (and PIB), so verifyNote still checks every value
+//              against the printed note. The note is never replaced;
+//   priceLines purchase_register_line rows with invoice_no = registerNo;
+//   supplier   the supplier with the invoice's PIB and its confirmed account,
+//              both valid on the delivery date ('' when there is no such
+//              account, so the bank_account check holds the invoice);
+//   payer      the company and its default confirmed account;
+//   policy     company.approval_policy (revived by the codec), checked.
+// null when the case isn't visible.
+
+import { sql } from 'kysely';
+
+import type { MatchInput, Policy, Supplier } from '../../../domain/src/ap.js';
+import type { InvoiceDoc, NoteDoc, NoteLine } from '../../../domain/src/documents.js';
+import { compact } from '../../../domain/src/parsing.js';
+import type { SourceRef } from '../../../domain/src/sources.js';
+
+import { sourceRef } from '../codec.js';
+import type { ExtractionKind, TextLayer } from '../schema.js';
+import type { Tx } from '../tx.js';
+import { purchaseOf } from './dataset.js';
+
+export type LoadedMatchInput = MatchInput & { policy: Policy };
+
+const LAYERS: TextLayer[] = ['ubl', 'pdf_text', 'ocr']; // the first one a document has is the one it was read from
+
+export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMatchInput | null> {
+  const c = await trx.selectFrom('ap_case').selectAll().where('id', '=', caseId).executeTakeFirst();
+  if (!c) return null;
+  const where = `ap_case ${caseId}`;
+  if (!c.invoice_document_id) throw new Error(`${where} has no invoice document`);
+  if (!c.receipt_id) throw new Error(`${where} has no receipt`);
+
+  const invoiceRow = c.invoice_extraction_id
+    ? await trx.selectFrom('extraction').select(['document_id', 'payload_kind', 'payload']).where('id', '=', c.invoice_extraction_id).executeTakeFirst()
+    : await latestExtraction(trx, c.invoice_document_id, 'invoice');
+  if (!invoiceRow || invoiceRow.payload_kind !== 'invoice' || invoiceRow.document_id !== c.invoice_document_id) {
+    throw new Error(`${where} has no invoice extraction of its invoice document`);
+  }
+  const invoiceDoc = invoiceRow.payload as InvoiceDoc;
+
+  const receipt = await trx.selectFrom('receipt').selectAll().where('id', '=', c.receipt_id).executeTakeFirst();
+  if (!receipt) throw new Error(`${where}: receipt ${c.receipt_id} not found`);
+  if (receipt.status !== 'confirmed') throw new Error(`${where}: receipt ${receipt.id} is not confirmed`);
+  if (!receipt.delivery_note_document_id) throw new Error(`${where}: receipt ${receipt.id} has no delivery note document`);
+  const noteRow = await latestExtraction(trx, receipt.delivery_note_document_id, 'delivery_note');
+  if (!noteRow) throw new Error(`${where}: delivery note ${receipt.delivery_note_document_id} has no extraction`);
+  const noteHeader = noteRow.payload as NoteDoc;
+
+  const lines = await trx.selectFrom('receipt_line').selectAll().where('receipt_id', '=', receipt.id).orderBy('line_no').execute();
+  const noteLines: NoteLine[] = lines.map((l) => {
+    const sources = Object.fromEntries(Object.entries(l.sources).map(([field, ref]) => [field, sourceRef(ref, `receipt_line ${l.id} sources.${field}`)]));
+    return {
+      code: l.supplier_code,
+      name: l.name,
+      unit: l.unit,
+      quantity: l.quantity,
+      expiryDate: l.expiry_date ?? '',
+      quote: sources.quantity?.quote ?? sources.code?.quote ?? '',
+    };
+  });
+  const note: NoteDoc = {
+    noteNumber: { value: receipt.delivery_note_no ?? noteHeader.noteNumber.value, quote: noteHeader.noteNumber.quote },
+    supplierPib: noteHeader.supplierPib,
+    deliveryDate: { value: receipt.delivery_date, quote: noteHeader.deliveryDate.quote },
+    lines: noteLines,
+  };
+
+  const registerNo = c.register_no ?? invoiceDoc.invoiceNumber.value;
+  const priceLines = (
+    await trx
+      .selectFrom('purchase_register_line')
+      .selectAll()
+      .where('company_id', '=', c.company_id)
+      .where(sql<string>`upper(regexp_replace(invoice_no, '[[:space:]]+', '', 'g'))`, '=', compact(registerNo))
+      .orderBy('source_line')
+      .execute()
+  ).map(purchaseOf);
+
+  const day = receipt.delivery_date;
+  const company = await trx.selectFrom('company').select(['name', 'pib', 'approval_policy']).where('id', '=', c.company_id).executeTakeFirstOrThrow();
+  const payerAccount = await trx
+    .selectFrom('company_bank_account')
+    .select('account_number')
+    .where('company_id', '=', c.company_id)
+    .where('is_default', '=', true)
+    .where('status', '=', 'confirmed')
+    .where('valid_from', '<=', day)
+    .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
+    .executeTakeFirst();
+
+  return {
+    invoice: { doc: invoiceDoc, text: await documentText(trx, c.invoice_document_id), ref: await documentRef(trx, c.invoice_document_id), registerNo },
+    receipt: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
+    priceLines,
+    supplier: await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day),
+    payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
+    policy: policyOf(company.approval_policy, `company ${c.company_id} approval_policy`),
+  };
+}
+
+async function latestExtraction(trx: Tx, documentId: string, kind: ExtractionKind) {
+  return trx
+    .selectFrom('extraction')
+    .select(['document_id', 'payload_kind', 'payload'])
+    .where('document_id', '=', documentId)
+    .where('payload_kind', '=', kind)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+}
+
+// The text layer joined back exactly as it was stored (import/documents.ts).
+async function documentText(trx: Tx, documentId: string): Promise<string> {
+  const rows = await trx.selectFrom('document_text').select(['layer', 'text']).where('document_id', '=', documentId).orderBy('line_no').execute();
+  const layer = LAYERS.find((l) => rows.some((r) => r.layer === l));
+  if (!layer) throw new Error(`document ${documentId} has no text layer`);
+  return rows
+    .filter((r) => r.layer === layer)
+    .map((r) => r.text)
+    .join('\n');
+}
+
+async function documentRef(trx: Tx, documentId: string): Promise<SourceRef> {
+  const d = await trx.selectFrom('document').select(['id', 'sha256']).where('id', '=', documentId).executeTakeFirstOrThrow();
+  return { documentId: d.id, sha256: d.sha256, locator: { kind: 'line', n: 0 } };
+}
+
+async function supplierOn(trx: Tx, companyId: string, pib: string, day: string): Promise<Supplier | undefined> {
+  const s = await trx
+    .selectFrom('supplier')
+    .select(['id', 'name', 'pib', 'emails', 'phone'])
+    .where('company_id', '=', companyId)
+    .where('pib', '=', pib)
+    .where('valid_from', '<=', day)
+    .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
+    .orderBy('valid_from', 'desc')
+    .executeTakeFirst();
+  if (!s) return undefined;
+  const account = await trx
+    .selectFrom('supplier_bank_account')
+    .select('account_number')
+    .where('supplier_id', '=', s.id)
+    .where('status', '=', 'confirmed')
+    .where('valid_from', '<=', day)
+    .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', day)]))
+    .orderBy('valid_from', 'desc')
+    .executeTakeFirst();
+  return { naziv: s.name, pib: s.pib, racun: account?.account_number ?? '', email: s.emails[0] ?? '', telefon: s.phone ?? '' };
+}
+
+// The stored policy as written by toJsonb: amounts revived to Minor.
+function policyOf(value: unknown, where: string): Policy {
+  const p = value as Partial<Policy> | null;
+  const vat = p?.vatRounding;
+  if (
+    !p ||
+    typeof p.approvalLimitRsd !== 'bigint' ||
+    typeof p.priceTolerancePara !== 'bigint' ||
+    typeof p.amountTolerancePara !== 'bigint' ||
+    typeof p.shortExpiryDays !== 'number' ||
+    !vat ||
+    (vat.scope !== 'line' && vat.scope !== 'document') ||
+    (vat.mode !== 'half-up' && vat.mode !== 'half-even')
+  ) {
+    throw new Error(`${where} is missing or not a Policy`);
+  }
+  return {
+    approvalLimitRsd: p.approvalLimitRsd,
+    shortExpiryDays: p.shortExpiryDays,
+    priceTolerancePara: p.priceTolerancePara,
+    amountTolerancePara: p.amountTolerancePara,
+    vatRounding: { scope: vat.scope, mode: vat.mode },
+  };
+}
