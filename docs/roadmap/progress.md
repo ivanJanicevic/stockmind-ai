@@ -19,7 +19,7 @@ This file shows where the roadmap stands. Update it in the same PR that finishes
 
 A task counts as **done** only once it is `merged`.
 
-Last updated: 2026-12-02
+Last updated: 2026-12-18
 
 ## Done or in progress
 
@@ -45,8 +45,8 @@ Last updated: 2026-12-02
 
 ## Next up
 
-Unblocked once the branches above are merged and verified:
-- **E03**, which also needs [ADR 002](decisions/002-pg-boss.md) and [ADR 007](decisions/007-migrations.md) agreed.
+- **`roadmap/E01-integration`:** the task branches merged into one branch (in progress).
+- **E03:** the plan is in [plans/E03-plan.md](plans/E03-plan.md). It needs decisions D1–D10 (including [ADR 002](decisions/002-pg-boss.md) and [ADR 007](decisions/007-migrations.md)), a working `npm install`, and step 0 (a small E01 follow-up so rows carry their own `SourceRef`).
 
 Everything else is blocked on [open questions](open-questions.md), pilot samples ([E14-T2](epics/E14-pilot-program.md)) or E03.
 
