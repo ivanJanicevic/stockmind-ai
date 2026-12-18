@@ -32,6 +32,7 @@ test('the registry has every task under its own name, versioned', () => {
     'draft_claim',
     'extract_invoice',
     'extract_note',
+    'extract_price_list',
     'map_items',
     'planner',
   ]);

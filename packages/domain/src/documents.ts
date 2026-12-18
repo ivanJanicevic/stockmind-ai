@@ -255,3 +255,101 @@ export function verifyNote(doc: NoteDoc, text: string): string[] {
   });
   return problems;
 }
+
+// ── Supplier price lists (E07-T6) ──────────────────────────────────────────
+// What the price-list clerk (extract_price_list) returns for a text-PDF price
+// list. Every field is { value, quote }, and every quote must be one whole
+// line of the document text: code, name and price from the row itself; unit,
+// VAT rate and valid-from from the row or from a header line that applies to
+// it ("PDV 20%", "Važi od 01.01.2027"). Only the net price is read (no
+// rebates or discount tiers).
+
+export interface PriceListRow {
+  code: Sourced<string>; // the supplier's code, as printed
+  name: Sourced<string>;
+  unit: Sourced<string>; // "" (and quote "") when no unit is printed
+  price: Sourced<Decimal>; // excl. VAT, per unit
+  vatRate: Sourced<number>; // percent
+  validFrom: Sourced<string>; // YYYY-MM-DD, "" (and quote "") when not printed
+}
+
+export interface PriceListDoc {
+  rows: PriceListRow[];
+}
+
+// A row with the result of checking it against the document text.
+export interface CheckedPriceListRow extends PriceListRow {
+  line: number; // 1-based text line the row's price is quoted from; 0 when it isn't a whole line
+  problems: string[]; // empty: verified
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function parsePriceList(answer: string): Parsed<PriceListDoc> {
+  try {
+    const raw = extractJson(answer);
+    if (!isObject(raw) || !Array.isArray(raw.rows) || raw.rows.length === 0) throw new Error('answer must be { rows: [...] } with at least one row');
+    const rows = raw.rows.map((r: unknown, i: number): PriceListRow => {
+      if (!isObject(r)) throw new Error(`rows[${i}] must be an object`);
+      const price = sourced(r.price, `rows[${i}].price`, isNumber);
+      const vatRate = sourced(r.vatRate, `rows[${i}].vatRate`, isNumber);
+      const validFrom = sourced(r.validFrom, `rows[${i}].validFrom`, anyString);
+      if (price.value < 0) throw new Error(`rows[${i}].price must not be negative`);
+      if (vatRate.value < 0) throw new Error(`rows[${i}].vatRate must not be negative`);
+      if (validFrom.value !== '' && !ISO_DATE.test(validFrom.value)) throw new Error(`rows[${i}].validFrom must be YYYY-MM-DD or ""`);
+      return {
+        code: sourced(r.code, `rows[${i}].code`, isString),
+        name: sourced(r.name, `rows[${i}].name`, isString),
+        unit: sourced(r.unit, `rows[${i}].unit`, anyString),
+        price: { value: decimal(price.value), quote: price.quote },
+        vatRate,
+        validFrom,
+      };
+    });
+    return { ok: true, value: { rows } };
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+}
+
+// A unit price as printed: with cents, and every further decimal it has
+// ("72,00", "1.250,50", "12,345").
+const printedPrice = (d: Decimal) => formatSr(d, 2, Math.max(2, d.decimalPlaces()));
+const lineOf = (quote: string, text: string) => (quote.trim() === '' ? 0 : text.split('\n').findIndex((line) => squash(line) === squash(quote)) + 1);
+
+// Each row with its problems: a quote that is not a whole line of the text, a
+// value that is not printed in its quote, a code, name or price quoted from
+// different lines (a price borrowed from another row), or a code read on
+// more than one row (which of the prices is agreed is for a person to say).
+export function checkPriceList(doc: PriceListDoc, text: string): CheckedPriceListRow[] {
+  const count = new Map<string, number>();
+  for (const r of doc.rows) count.set(r.code.value, (count.get(r.code.value) ?? 0) + 1);
+  return doc.rows.map((r) => {
+    const row = `${r.code.value} ${r.name.value}`;
+    const problems: string[] = [];
+    const check = (label: string, quote: string, shown: string, printed: (quote: string) => boolean) => {
+      if (quote.trim() === '' || !isWholeLine(quote, text)) problems.push(`${row}: the ${label} quote is not a whole line of the document ("${quote}")`);
+      else if (!printed(quote)) problems.push(`${row}: read ${label} ${shown}, which is not printed in "${quote}"`);
+    };
+    const optional = (label: string, s: Sourced<string>, printed: (quote: string) => boolean) => {
+      if (s.value !== '') check(label, s.quote, s.value, printed);
+      else if (s.quote !== '') problems.push(`${row}: no ${label} was read, but one is quoted ("${s.quote}")`);
+    };
+    const price = printedPrice(r.price.value);
+    const vat = printedAs(r.vatRate.value, false);
+    check('code', r.code.quote, r.code.value, (q) => tokensOf(q).has(r.code.value.trim()));
+    check('name', r.name.quote, `"${r.name.value}"`, (q) => quoteInSource(r.name.value, q));
+    check('price', r.price.quote, price, (q) => tokensOf(q).has(price));
+    check('VAT rate', r.vatRate.quote, `${vat}%`, (q) => tokensOf(q).has(vat));
+    optional('unit', r.unit, (q) => tokensOf(q).has(r.unit.value.trim()));
+    optional('valid-from date', r.validFrom, (q) => dateInQuote(r.validFrom.value, q));
+    if (squash(r.code.quote) !== squash(r.price.quote) || squash(r.name.quote) !== squash(r.price.quote)) {
+      problems.push(`${row}: the code, name and price must be quoted from the same row`);
+    }
+    if ((count.get(r.code.value) ?? 0) > 1) problems.push(`${row}: the code ${r.code.value} is read on more than one row`);
+    return { ...r, line: lineOf(r.price.quote, text), problems };
+  });
+}
+
+// One message per value that can't be traced to the document text.
+export const verifyPriceList = (doc: PriceListDoc, text: string): string[] => checkPriceList(doc, text).flatMap((r) => r.problems);

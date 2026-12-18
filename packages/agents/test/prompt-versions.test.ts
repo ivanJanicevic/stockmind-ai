@@ -19,6 +19,11 @@ Račun broj: R-2026-1
 1. OPT-CC-025 Coca-Cola 0,25 l staklo 96 kom 79,00 0% 20 9.100,80
 Za uplatu RSD: 9.100,80`;
 
+const PRICE_LIST = `Osvežavajuća Pića Trade d.o.o.
+CENOVNIK br. C-2027-1
+Važi od 01.01.2027
+OPT-CC-025 Coca-Cola 0,25 l staklo kom 75,00 20%`;
+
 const rows = { rows: [{ id: 'ROW-1', item: 'Mleko 1 l', oversold: true, shortfall: 140 }] };
 
 type Inputs = { [K in keyof typeof TASKS]: Parameters<(typeof TASKS)[K]['render']>[0] };
@@ -27,6 +32,7 @@ type Inputs = { [K in keyof typeof TASKS]: Parameters<(typeof TASKS)[K]['render'
 const FIXTURES: Inputs = {
   extract_invoice: { file: 'r1.pdf', text: INVOICE },
   extract_note: { file: 'n1.pdf', text: NOTE },
+  extract_price_list: { file: 'c1.pdf', text: PRICE_LIST },
   map_items: {
     supplier: 'Osvežavajuća Pića Trade d.o.o.',
     items: [{ code: 'coca_cola_025', name: 'Coca-Cola 0,25 l', unit: 'kom', recipeUnit: 'kom' }],
@@ -55,6 +61,7 @@ const UNPINNED = 'unpinned: run npm test and paste the printed hash';
 const PINNED: Record<string, string> = {
   'extract_invoice@1': 'a98dbbd28a3de05c326ad287bda5087375ecf76c1872802e43fcfe776635374e',
   'extract_note@1': 'e8ed056c284ab5aaf9c6c55b8d0aaa43f1972bddf3a49421ada52328cdc22c99',
+  'extract_price_list@1': UNPINNED, // TODO: no node_modules when this was added; replace with the hash the test prints
   'map_items@1': UNPINNED, // TODO: no node_modules when this was added; replace with the hash the test prints
   'analyst_stock@1': '47c7df51ba5692d8695da85b722aff221f56d980566fd55a2faf492c26d37b0a',
   'analyst_sales@1': '8da13ebf9a843de4ed4ece30bdbb2e72703e5d1cd12952069cd6e1753111b364',
