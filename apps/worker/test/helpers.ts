@@ -10,7 +10,7 @@ import { adminUrl, appUrl } from '../../../packages/db/src/client.js';
 import { createTestDatabase, type TestDatabase } from '../../../packages/db/test/helpers.js';
 import { installBoss } from '../src/boss.js';
 
-export { SKIP_WITHOUT_DB } from '../../../packages/db/test/helpers.js';
+export { SKIP_WITHOUT_DB, validAccount } from '../../../packages/db/test/helpers.js';
 
 const urlFor = (base: string, database: string) => {
   const url = new URL(base);

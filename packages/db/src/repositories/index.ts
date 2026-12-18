@@ -13,12 +13,14 @@ import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
 import { loadPlanningParams } from './planning.js';
 import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
+import { confirmSupplierAccount, createSupplier, listSupplierAccounts, listSuppliers, proposeSupplierAccount, rejectSupplierAccount, updateSupplier } from './suppliers.js';
 
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
 export * from './planning.js';
 export * from './priceLists.js';
+export * from './suppliers.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -72,6 +74,20 @@ export const repositories: RepositoryEntry[] = [
     kind: 'write',
     run: (trx, t) => changePrice(trx, { supplierId: t.supplierId, supplierCode: 'ZP-ESP-1000', validFrom: '2026-11-26', unitPrice: new Decimal(1), vatRate: 20 }, { userId: t.userId }),
   },
+  // suppliers.ts (E07-T2). Each write looks its supplier or account up first,
+  // or hits the company foreign key, so it fails before writing anything.
+  // accountSeenOnInvoice only calls proposeSupplierAccount.
+  { name: 'listSuppliers', kind: 'read', run: (trx, t) => listSuppliers(trx, t.companyId) },
+  { name: 'listSupplierAccounts', kind: 'read', run: (trx, t) => listSupplierAccounts(trx, t.supplierId) },
+  { name: 'createSupplier', kind: 'write', run: (trx, t) => createSupplier(trx, { userId: t.userId }, { companyId: t.companyId, name: 'Planted', pib: '100000999', validFrom: '2026-11-01' }) },
+  { name: 'updateSupplier', kind: 'write', run: (trx, t) => updateSupplier(trx, { userId: t.userId }, t.supplierId, { name: 'Planted' }) },
+  {
+    name: 'proposeSupplierAccount',
+    kind: 'write',
+    run: (trx, t) => proposeSupplierAccount(trx, { userId: t.userId }, { supplierId: t.supplierId, account: '000-0000000000012-62', validFrom: '2026-11-01', source: { locator: { kind: 'user', userId: t.userId, at: '2026-11-01T09:00:00Z' } } }),
+  },
+  { name: 'confirmSupplierAccount', kind: 'write', run: (trx, t) => confirmSupplierAccount(trx, { userId: t.userId }, t.supplierBankAccountId, 'called the supplier') },
+  { name: 'rejectSupplierAccount', kind: 'write', run: (trx, t) => rejectSupplierAccount(trx, { userId: t.userId }, t.supplierBankAccountId, 'not theirs') },
   {
     name: 'importPriceListsFromRegister',
     kind: 'write',
