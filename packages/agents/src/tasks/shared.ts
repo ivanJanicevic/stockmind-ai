@@ -71,3 +71,5 @@ export const claimMessage = (invoiceText: string, noteText: string, failedChecks
     `<failed_checks>\n${moneyJson(failedChecks, 1)}\n</failed_checks>`,
     `<supplier>\n${JSON.stringify(supplier, null, 1)}\n</supplier>`,
   ].join('\n\n');
+export const holdMessage = (invoiceNo: string, supplier: string, failedChecks: unknown) =>
+  [`<invoice>\n${JSON.stringify({ invoiceNo, supplier }, null, 1)}\n</invoice>`, `<failed_checks>\n${moneyJson(failedChecks, 1)}\n</failed_checks>`].join('\n\n');

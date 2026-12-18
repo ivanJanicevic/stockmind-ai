@@ -11,7 +11,8 @@
 // Only case.decide, through the domain's decide(), moves a case into held,
 // needs_approval or ready. The one exception is an approver's explicit
 // rejection (holdRejectedApproval): a person, not code, holds the case.
-// No case job calls an agent.
+// No case job calls an agent; case.decide only enqueues the hold's explanation
+// and claim draft (claims.ts).
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -25,8 +26,11 @@ import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
 import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
 import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
+import { draftClaim } from '../../../../packages/agents/src/tasks/draft_claim.js';
+import { explainHold } from '../../../../packages/agents/src/tasks/explain_hold.js';
 import { casTransition } from '../casTransition.js';
 import { defineJob, type Retry } from '../defineJob.js';
+import { draftClaimJob, explainHoldJob, ownReadingVerified, writtenFor } from './claims.js';
 import { parseDecide, parseMatch, parsePair, type MatchPayload, type PairPayload } from './payloads.js';
 import { CODE_VERSION, currentPairer } from './seams.js';
 
@@ -386,8 +390,14 @@ export const decideCase = defineJob({
     await audit(trx, { actor: { system: 'case.decide' }, action: 'case.decide', entity: 'ap_case', id: c.id, before: { state: c.state }, after: { state, decision, runId: p.runId } });
     await recordEvent(trx, 'case.decided', { entity: 'ap_case', id: c.id }, { decision, runId: p.runId, version: c.version });
 
-    // TODO(E10-T5): for held, case.draft_claim once per case version, only when
-    // our own reading verified (no failed *_sources check), like completePair.
+    // A hold gets the owner's explanation and, only when our own reading
+    // verified and the supplier is known (like completePair), a claim draft:
+    // each once per case version (claims.ts). Neither is sent by code.
+    if (decision === 'held') {
+      const held = { orgId: p.orgId, caseId: c.id, version: c.version, runId: p.runId };
+      if (!(await writtenFor(trx, explainHold.name, c.id, c.version))) await explainHoldJob.send(trx, held);
+      if (ownReadingVerified(checks) && input.supplier && !(await writtenFor(trx, draftClaim.name, c.id, c.version))) await draftClaimJob.send(trx, held);
+    }
     // TODO(E12): for needs_approval, notify the approvers.
   },
 });

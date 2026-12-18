@@ -19,6 +19,7 @@ import * as e02t4AgentOutput from './20261218_e02t4_agent_output.js';
 import * as e07t4ItemMappingProposal from './20261218_e07t4_item_mapping_proposal.js';
 import * as e07t3PriceListLines from './20261218_e07t3_price_list_lines.js';
 import * as fixCheckResultUnique from './20261218_fix_check_result_unique.js';
+import * as e10t5ClaimsExplanations from './20261218_e10t5_claims_explanations.js';
 
 export const migrations: Record<string, Migration> = {
   '0001_roles': roles,
@@ -35,4 +36,5 @@ export const migrations: Record<string, Migration> = {
   '20261218_e07t4_item_mapping_proposal': e07t4ItemMappingProposal,
   '20261218_e07t3_price_list_lines': e07t3PriceListLines,
   '20261218_fix_check_result_unique': fixCheckResultUnique,
+  '20261218_e10t5_claims_explanations': e10t5ClaimsExplanations,
 };

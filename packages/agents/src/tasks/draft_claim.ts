@@ -1,5 +1,9 @@
 // Claims Writer: drafts a complaint ("reklamacija") for an invoice on hold.
 // The orchestrator starts it only for real discrepancies; it never sends anything.
+//
+// DRAFT FOR REVIEW (E10 risk): the tone and legal wording of this template
+// have not been reviewed yet. One pilot bookkeeper must review it before
+// pilots; a wording change is a new prompt version (draft_claim@2).
 
 import { allowedFigures } from '../../../domain/src/findings.js';
 import { parseVerification, unsourcedFigures, type Verification } from '../../../domain/src/parsing.js';

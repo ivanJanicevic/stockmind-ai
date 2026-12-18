@@ -9,13 +9,15 @@ import type { WorkOptions } from 'pg-boss';
 
 import { createDb, type Db } from '../../../packages/db/src/client.js';
 import { decideCase, matchCase, pairCase } from './ap/cases.js';
+import { draftClaimJob, explainHoldJob } from './ap/claims.js';
 import { extractInvoiceJob, extractNoteJob } from './ap/extract.js';
 import { getBoss, startBoss, stopBoss } from './boss.js';
 import type { AnyJob } from './defineJob.js';
 
 // Pipeline jobs, added by the epics that need them. AP (E10-T1): the two
-// reading jobs and the case jobs; their events are in ap/events.ts.
-export const JOBS: readonly AnyJob[] = [extractInvoiceJob, extractNoteJob, pairCase, matchCase, decideCase];
+// reading jobs and the case jobs; their events are in ap/events.ts. E10-T5:
+// the hold explanation and the claim draft.
+export const JOBS: readonly AnyJob[] = [extractInvoiceJob, extractNoteJob, pairCase, matchCase, decideCase, explainHoldJob, draftClaimJob];
 
 // Cron placeholders, not scheduled yet: each is implemented in its own epic,
 // which defines its job and calls boss.schedule(name, cron) for it.
