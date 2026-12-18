@@ -1,6 +1,8 @@
 // Shared helpers for parsing agent JSON answers and checking that every value
 // and figure can be traced to a source.
 
+import { exactMinor, type Minor } from './money.js';
+
 export interface Sourced<T> {
   value: T;
   quote: string;
@@ -51,18 +53,16 @@ export function quoteInSource(quote: string, source: string): boolean {
   return quote.trim() !== '' && squash(source).includes(squash(quote));
 }
 
-// Parses amounts written as 1.428,00 / 1,428.00 / 1428.00 / 330,00.
-export function amountsIn(text: string): number[] {
+// Parses amounts written as 1.428,00 / 1,428.00 / 1428.00 / 330,00, in para.
+export function amountsIn(text: string): Minor[] {
   const matches = text.match(/\d[\d.,\s]*\d|\d/g) ?? [];
   return matches.map((m) => {
     const digits = m.replace(/\s/g, '');
     const decimal = /[.,](\d{2})$/.exec(digits);
     const whole = (decimal ? digits.slice(0, -3) : digits).replace(/[.,]/g, '');
-    return Number(decimal ? `${whole}.${decimal[1]}` : whole);
+    return exactMinor(decimal ? `${whole}.${decimal[1]}` : whole);
   });
 }
-
-const sameAmount = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
 // YYYY-MM-DD -> also accept DD.MM.YYYY and DD/MM/YYYY in the quote.
 export function dateInQuote(iso: string, quote: string): boolean {
@@ -102,8 +102,8 @@ export function unsourcedFigures(text: string, allowed: string): string[] {
   return (text.match(figure) ?? []).filter((token) => {
     if ((token.match(/\d/g) ?? []).length < 3) return false; // "5 days", "2 boxes"
     if (allowedTokens.has(compact(token))) return false;
-    if (isGrouped(token)) return !allowedWhole.has(token.replace(/[.,]/g, '')) && !allowedMoney.some((b) => sameAmount(b, Number(token.replace(/[.,]/g, ''))));
+    if (isGrouped(token)) return !allowedWhole.has(token.replace(/[.,]/g, '')) && !allowedMoney.includes(exactMinor(token.replace(/[.,]/g, '')));
     if (!isMoney(token)) return true;
-    return !amountsIn(token).every((a) => allowedMoney.some((b) => sameAmount(a, b)));
+    return !amountsIn(token).every((a) => allowedMoney.includes(a));
   });
 }

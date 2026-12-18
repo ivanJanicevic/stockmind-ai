@@ -2,8 +2,9 @@
 // must cite a row the code computed, and every figure it mentions must appear
 // in that row. Anything else is rejected and listed in the report.
 
+import { moneyJson } from './money.js';
 import { extractJson, isObject, unsourcedFigures, type Parsed } from './parsing.js';
-import { refsAsText, type SourceRef } from './sources.js';
+import type { SourceRef } from './sources.js';
 
 export type Severity = 'high' | 'medium' | 'low';
 
@@ -36,9 +37,10 @@ const SEVERITIES = new Set(['high', 'medium', 'low']);
 
 // The figures a finding may use: the cited data as JSON (sources printed as
 // formatRef does), plus each of its numbers written with cents (JSON prints
-// 349450 and 806.4, people write "349.450,00" and "806,40").
+// 349450 and 806.4, people write "349.450,00" and "806,40"). Amounts are
+// written as RSD numbers (moneyJson).
 export function allowedFigures(data: unknown): string {
-  const json = JSON.stringify(data, refsAsText);
+  const json = moneyJson(data);
   const numbers = json.match(/-?\d+(?:\.\d+)?/g) ?? [];
   return `${json}\n${numbers.map((n) => Math.abs(Number(n)).toFixed(2)).join(' ')}`;
 }

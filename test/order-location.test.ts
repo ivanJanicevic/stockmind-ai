@@ -5,6 +5,7 @@ import { DEFAULT_LOCATION, loadDataset } from '../src/data/load.js';
 import { periodResult, stockCheck, weeklyTrend } from '../packages/domain/src/analytics.js';
 import { atLocation, ref, type Dataset, type Location, type Sale } from '../packages/domain/src/dataset.js';
 import { addDays, belgradeLocal, businessDay } from '../packages/domain/src/dates.js';
+import { Decimal, toMinor } from '../packages/domain/src/money.js';
 import { buildLots, dailyDemand, lotRisk, productProfit, replenishment, salesByPeriod, type NoteLot } from '../packages/domain/src/planning.js';
 
 const ds = loadDataset();
@@ -46,18 +47,18 @@ function twoLocations(): { ds: Dataset; lots: NoteLot[] } {
   for (const [locationId, qty] of [['A', 2], ['B', 3]] as const) {
     for (let i = 0; i < 7; i++) {
       const date = addDays(start, i);
-      sales.push({ line: sales.length + 2, locationId, date, time: '10:00:00', businessDay: date, receipt: `${locationId}${i}`, refund: false, code: 1, name: 'Sok', qty, unitPrice: 120, amount: qty * 120, vatRate: 20 });
+      sales.push({ line: sales.length + 2, locationId, date, time: '10:00:00', businessDay: date, receipt: `${locationId}${i}`, refund: false, code: 1, name: 'Sok', qty: new Decimal(qty), unitPrice: new Decimal(120), amount: toMinor(qty * 120), vatRate: 20 });
     }
   }
   const t: Dataset = {
     sales,
-    purchases: [{ line: 2, date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-A', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: 50, price: 50, vatRate: 20, totalInclVat: 3000 }],
+    purchases: [{ line: 2, date: start, supplier: 'Dobavljač (izmišljeno)', invoiceNo: 'F-1', noteNo: 'OT-A', supplierCode: 'S-1', name: 'Sok 0,2 l', unit: 'kom', qty: new Decimal(50), price: new Decimal(50), vatRate: 20, totalInclVat: toMinor(3000) }],
     costs: [],
-    products: [{ code: 1, name: 'Sok', price: 120, vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }],
+    products: [{ code: 1, name: 'Sok', price: new Decimal(120), vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }],
     materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
     recipes: new Map([[1, [{ material: 'Sok 0,2 l', qty: 1 }]]]),
   };
-  const lot = (locationId: string, quantity: number): NoteLot => ({ locationId, noteNo: `OT-${locationId}`, deliveryDate: start, code: 'S-1', quantity, expiryDate: '2027-06-01', source: ref('test') });
+  const lot = (locationId: string, quantity: number): NoteLot => ({ locationId, noteNo: `OT-${locationId}`, deliveryDate: start, code: 'S-1', quantity: new Decimal(quantity), expiryDate: '2027-06-01', source: ref('test') });
   return { ds: t, lots: [lot('A', 20), lot('B', 30)] };
 }
 
@@ -108,7 +109,7 @@ test('sales around midnight land on the correct Belgrade business day', () => {
   // UTC timestamps from an export, grouped by business day.
   const sale = (line: number, instant: string, location: Location): Sale => {
     const { date, time } = belgradeLocal(instant);
-    return { line, locationId: location.id, date, time, businessDay: businessDay(date, time, location.dayCutoff), receipt: `R${line}`, refund: false, code: 1, name: 'Sok', qty: 1, unitPrice: 120, amount: 120, vatRate: 20 };
+    return { line, locationId: location.id, date, time, businessDay: businessDay(date, time, location.dayCutoff), receipt: `R${line}`, refund: false, code: 1, name: 'Sok', qty: new Decimal(1), unitPrice: new Decimal(120), amount: toMinor(120), vatRate: 20 };
   };
   const days = (location: Location) =>
     salesByPeriod({ ...twoLocations().ds, sales: ['2026-12-24T22:30:00Z', '2026-12-24T23:30:00Z', '2026-12-25T02:30:00Z'].map((at, i) => sale(i + 2, at, location)) })

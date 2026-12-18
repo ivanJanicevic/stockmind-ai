@@ -4,12 +4,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 import { loadCases, loadMaster, loadPurchases, matchInputOf } from '../src/data/load.js';
 import { blockingFailures, decide, MATCH_DEFAULTS, matchInvoice, missingDocuments, type ApCase, type Policy } from '../packages/domain/src/ap.js';
+import { toMinor, toRsdNumber } from '../packages/domain/src/money.js';
 import { idealInvoice, idealNote } from './ideal.js';
 import { pdfText } from '../packages/domain/src/pdf.js';
 
 const purchases = loadPurchases();
 const master = loadMaster();
-const POLICY: Policy = { approvalLimitRsd: 50_000, ...MATCH_DEFAULTS };
+const POLICY: Policy = { approvalLimitRsd: toMinor(50_000), ...MATCH_DEFAULTS };
 const match = (c: ApCase) => matchInvoice({ ...matchInputOf(c, purchases, master), policy: POLICY });
 
 // What the runtime does once both clerks answered correctly.
@@ -24,7 +25,7 @@ function runDesk(): Map<string, ApCase> {
   return new Map(cases.map((c) => [c.invoice!.invoiceNumber.value, c]));
 }
 
-const failed = (c: ApCase) => blockingFailures(c).map((x) => [x.name, x.impactRsd]);
+const failed = (c: ApCase) => blockingFailures(c).map((x) => [x.name, toRsdNumber(x.impactRsd)]);
 
 test('three-way match finds every planted invoice trap', () => {
   const desk = runDesk();
@@ -79,7 +80,7 @@ test('review fixes: wrong delivery date or due date holds the invoice', () => {
 test('register invoices without a document are reported, not paid', () => {
   const cases = [...runDesk().values()];
   assert.deepEqual(
-    missingDocuments(purchases, cases.map((c) => c.invoice!.invoiceNumber.value)).map((m) => [m.invoiceNo, m.totalInclVat]),
+    missingDocuments(purchases, cases.map((c) => c.invoice!.invoiceNumber.value)).map((m) => [m.invoiceNo, toRsdNumber(m.totalInclVat)]),
     [['R-47/2026', 8668], ['F-ZP-2026-01262', 44040], ['F-MD-2026-55390', 15523.2]]
   );
 });
@@ -87,7 +88,7 @@ test('register invoices without a document are reported, not paid', () => {
 // A held invoice replaced by the supplier's corrected invoice (see submitCorrection).
 function corrected(pdfText: string): ApCase {
   const c = runDesk().get('F-OPT-2026-0988')!;
-  c.history = [{ version: 1, invoiceNo: 'F-OPT-2026-0988', supplier: c.invoice!.supplierName.value, invoicePdf: c.invoicePdf, decision: 'held', problems: [], atStakeRsd: 2016 }];
+  c.history = [{ version: 1, invoiceNo: 'F-OPT-2026-0988', supplier: c.invoice!.supplierName.value, invoicePdf: c.invoicePdf, decision: 'held', problems: [], atStakeRsd: toMinor(2016) }];
   c.corrects = { invoiceNo: 'F-OPT-2026-0988', pib: c.invoice!.supplierPib.value };
   Object.assign(c, { version: 2, invoiceText: pdfText, invoiceRef: 'uploads/07-v2.txt', invoice: idealInvoice(pdfText) });
   c.checks = match(c);

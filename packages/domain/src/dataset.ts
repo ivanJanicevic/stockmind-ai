@@ -2,6 +2,7 @@
 // number of its source file so any number the app reports can be traced back.
 // Loading it from files is the caller's job (see src/data/load.ts).
 
+import type { Decimal, Minor } from './money.js';
 import type { SourceRef } from './sources.js';
 
 export const FILES = {
@@ -43,9 +44,9 @@ export interface Sale {
   refund: boolean;
   code: number;
   name: string;
-  qty: number;
-  unitPrice: number;
-  amount: number; // incl. VAT
+  qty: Decimal;
+  unitPrice: Decimal; // incl. VAT
+  amount: Minor; // incl. VAT
   vatRate: number;
 }
 
@@ -58,23 +59,23 @@ export interface Purchase {
   supplierCode: string;
   name: string;
   unit: string;
-  qty: number;
-  price: number; // excl. VAT
+  qty: Decimal;
+  price: Decimal; // excl. VAT
   vatRate: number;
-  totalInclVat: number;
+  totalInclVat: Minor;
 }
 
 export interface Cost {
   line: number;
   month: string; // YYYY-MM
   category: string;
-  net: number; // excl. VAT
+  net: Minor; // excl. VAT
 }
 
 export interface Product {
   code: number;
   name: string;
-  price: number; // incl. VAT
+  price: Decimal; // incl. VAT
   vatRate: number;
   group: string;
   noteName: string | null;

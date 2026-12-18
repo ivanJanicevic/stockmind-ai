@@ -10,6 +10,7 @@ import {
   unitMargins,
   weeklyTrend,
 } from '../packages/domain/src/analytics.js';
+import { toRsdNumber } from '../packages/domain/src/money.js';
 import { formatRef } from '../packages/domain/src/sources.js';
 
 // These run on the committed dataset: they prove every headline figure in the
@@ -48,7 +49,7 @@ test('weekly trend flags only Karamel latte', () => {
 
 test('supplier price rises are compared per supplier and set the split date', () => {
   assert.deepEqual(
-    priceChanges(ds).map((r) => [r.item, r.date, r.from, r.to]),
+    priceChanges(ds).map((r) => [r.item, r.date, r.from.toNumber(), r.to.toNumber()]),
     [
       ['Espresso kafa u zrnu 1 kg', '2026-12-10', 2450, 3480],
       ['Domaća kafa mlevena 200 g', '2026-12-10', 290, 380],
@@ -62,7 +63,7 @@ test('supplier price rises are compared per supplier and set the split date', ()
 test('unit margins before and after the price rise', () => {
   const byName = new Map(unitMargins(ds).map((r) => [r.name, r]));
   const espresso = byName.get('Espresso')!;
-  assert.deepEqual([espresso.costBefore, espresso.costAfter, espresso.marginBeforePct, espresso.marginAfterPct], [18.75, 25.96, 88.75, 84.42]);
+  assert.deepEqual([toRsdNumber(espresso.costBefore), toRsdNumber(espresso.costAfter), espresso.marginBeforePct, espresso.marginAfterPct], [18.75, 25.96, 88.75, 84.42]);
   const latte = byName.get('Kafa latte')!;
   assert.deepEqual([latte.marginBeforePct, latte.marginAfterPct], [76.31, 68.32]);
   assert.equal(byName.get('Coca-Cola 0,25')!.flagged, false); // bottled, price unchanged
@@ -71,14 +72,14 @@ test('unit margins before and after the price rise', () => {
 test('period result turns from profit to loss', () => {
   const { pnl, costChanges } = periodResult(ds);
   assert.deepEqual(
-    pnl.map((r) => [r.id, r.days, r.netSales, r.cogs, r.fixedCosts, r.monthlyResult]),
+    pnl.map((r) => [r.id, r.days, ...[r.netSales, r.cogs, r.fixedCosts, r.monthlyResult].map(toRsdNumber)]),
     [
       ['PNL-BEFORE', 14, 204099.24, 50575.39, 298900, 30079.68],
       ['PNL-AFTER', 16, 240394.7, 63087.35, 349450, -16998.72],
     ]
   );
   assert.deepEqual(
-    costChanges.map((r) => [r.category, r.delta]),
+    costChanges.map((r) => [r.category, toRsdNumber(r.delta)]),
     [['Kirija', 14250], ['Struja', 18000], ['Provizija kartice', 300], ['Održavanje', 18000]]
   );
 });

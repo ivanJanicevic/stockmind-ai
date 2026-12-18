@@ -4,6 +4,7 @@ export * from './dataset.js';
 export * from './dates.js';
 export * from './documents.js';
 export * from './findings.js';
+export * from './money.js';
 export * from './parsing.js';
 export * from './payments.js';
 export * from './pdf.js';

@@ -6,6 +6,7 @@ import type { ApCase, Decision, MissingDocument } from './ap.js';
 import type { Finding, Rejected, Review } from './findings.js';
 import type { ComparisonRow, LotRow, PlanningParams, ProfitRow, PromotionRow, RecommendationLine, ReplenishmentRow } from './planning.js';
 import { PLANNING_RULES } from './planning.js';
+import { formatMinor, sumMinor, ZERO, type Minor } from './money.js';
 import { formatRef, type SourceRef } from './sources.js';
 
 export interface PlanningSection {
@@ -32,7 +33,7 @@ const LABEL: Record<Decision, string> = {
   held: '⛔ Held',
 };
 
-export const rsd = (n: number) => `${n.toLocaleString('sr-RS', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RSD`;
+export const rsd = (m: Minor) => `${formatMinor(m)} RSD`;
 const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|');
 const src = (sources: SourceRef[]) => (sources.length ? ` _(${sources.map((s) => `\`${formatRef(s)}\``).join(', ')})_` : '');
 
@@ -61,7 +62,7 @@ export interface ReportInput {
   company: string; // the café or company the report is for
   cases: ApCase[];
   decisions: ReadonlyMap<string, Decision>;
-  limitRsd: number;
+  limitRsd: Minor;
   approvalsGiven: string[];
   missing: MissingDocument[];
   analyses: AnalystResult[];
@@ -70,7 +71,7 @@ export interface ReportInput {
   timeline: TimelineEntry[];
   run: { models: string; tokens: string; calls: number; durationS: number; network: string };
   paymentFile: string | null;
-  paymentTotal: number;
+  paymentTotal: Minor;
   planning?: PlanningSection;
 }
 
@@ -100,7 +101,7 @@ export function buildReport(r: ReportInput): string {
       `| ${invoiceNo(c)} | ${cell(c.invoice?.supplierName.value ?? '?')} | ${c.invoice ? rsd(c.invoice.totalAmount.value) : '?'} | ${LABEL[decision]} | ${cell(why)} |`
     );
   }
-  const atStake = r.cases.flatMap((c) => c.checks.filter((x) => !x.ok && x.blocking)).reduce((s, x) => s + x.impactRsd, 0);
+  const atStake = sumMinor(r.cases.flatMap((c) => c.checks.filter((x) => !x.ok && x.blocking)).map((x) => x.impactRsd));
   out.push('', `Amount at stake on held invoices: **${rsd(atStake)}** (incl. VAT).`);
 
   if (r.missing.length) {
@@ -207,14 +208,14 @@ function planningSection(p: PlanningSection): string[] {
   const problems = p.lots.filter((l) => l.status === 'expired_on_arrival' || l.status === 'expired_unsold');
   out.push('', '### [FACT] Expired stock by delivered lot (book estimate)', '');
   for (const l of problems) {
-    out.push(`- ${l.item}, lot ${l.noteNo} (delivered ${l.deliveryDate}, expiry ${l.expiryDate}): ${l.status === 'expired_on_arrival' ? 'expired on arrival' : 'expired'} with ${num(l.remainingAsOf)} ${l.unit} not used by recipes — ${rsd(l.costAtRisk ?? 0)} at cost${src(l.sources.slice(0, 1))}`);
+    out.push(`- ${l.item}, lot ${l.noteNo} (delivered ${l.deliveryDate}, expiry ${l.expiryDate}): ${l.status === 'expired_on_arrival' ? 'expired on arrival' : 'expired'} with ${num(l.remainingAsOf)} ${l.unit} not used by recipes — ${rsd(l.costAtRisk ?? ZERO)} at cost${src(l.sources.slice(0, 1))}`);
   }
   if (!problems.length) out.push('- none');
 
   const atRisk = p.lots.filter((l) => l.status === 'at_risk');
   out.push('', `### [FORECAST] Lots at risk of expiring unsold (next ${PLANNING_RULES.forecastHorizonDays} days)`, '');
   for (const l of atRisk) {
-    out.push(`- ${l.item}, lot ${l.noteNo}: ${num(l.remainingAsOf)} ${l.unit} left, expires ${l.expiryDate} (${l.daysToExpiry} days); at ${num(l.avgDailyDemand)} ${l.unit}/day about ${num(l.projectedLeftover)} ${l.unit} will be left — ${rsd(l.costAtRisk ?? 0)} at cost${src(l.sources.slice(0, 1))}`);
+    out.push(`- ${l.item}, lot ${l.noteNo}: ${num(l.remainingAsOf)} ${l.unit} left, expires ${l.expiryDate} (${l.daysToExpiry} days); at ${num(l.avgDailyDemand)} ${l.unit}/day about ${num(l.projectedLeftover)} ${l.unit} will be left — ${rsd(l.costAtRisk ?? ZERO)} at cost${src(l.sources.slice(0, 1))}`);
   }
   if (!atRisk.length) out.push('- none');
 
@@ -222,7 +223,7 @@ function planningSection(p: PlanningSection): string[] {
   for (const x of p.promotions) {
     out.push(
       `- **${x.action}.** ${num(x.unitsAtRisk)} ${x.unit} forecast unsold (${rsd(x.costAtRisk)} at cost); clearing it needs ${num(x.requiredDailySales)} ${x.unit}/day vs ${num(x.currentDailySales)} now${x.requiredUpliftPct !== null ? ` (+${num(x.requiredUpliftPct, 0)} %)` : ''}.` +
-        (x.maxDiscountPct !== null ? ` Price excl. VAT ${rsd(x.netPricePerUnit ?? 0)}, cost ${rsd(x.costPerUnit ?? 0)}: a discount above ${num(x.maxDiscountPct)} % sells below cost.` : '') +
+        (x.maxDiscountPct !== null ? ` Price excl. VAT ${rsd(x.netPricePerUnit ?? ZERO)}, cost ${rsd(x.costPerUnit ?? ZERO)}: a discount above ${num(x.maxDiscountPct)} % sells below cost.` : '') +
         ` _${x.limitations.join(' ')}_`
     );
   }

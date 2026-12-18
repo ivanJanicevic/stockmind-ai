@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 import {
   businessDay,
+  Decimal,
   FILES,
   findSupplier,
+  parseRsd,
+  parseSrDecimal,
   registerLines,
   textRef,
   type ApCase,
@@ -44,8 +47,8 @@ export function readCsv(file: string): { line: number; cells: Record<string, str
   return rows;
 }
 
-// Serbian number format: "1.428,00" or "2450,00".
-export const parseRsd = (s: string) => Number(s.trim().replace(/\./g, '').replace(',', '.'));
+// Amounts are exact para (parseRsd), quantities and unit prices decimals
+// (parseSrDecimal); both read the Serbian format "1.428,00" / "2450,00".
 
 // The synthetic data is one café; its business day is the calendar day.
 export const DEFAULT_LOCATION: Location = { id: 'main', dayCutoff: '00:00' };
@@ -62,8 +65,8 @@ export function loadSales(location = DEFAULT_LOCATION): Sale[] {
     refund: /refund/i.test(c.vrsta_racuna!),
     code: Number(c.sifra_artikla),
     name: c.naziv!,
-    qty: parseRsd(c.kolicina!),
-    unitPrice: parseRsd(c.jed_cena!),
+    qty: parseSrDecimal(c.kolicina!),
+    unitPrice: parseSrDecimal(c.jed_cena!),
     amount: parseRsd(c.iznos!),
     vatRate: Number(c.pdv_stopa),
   }));
@@ -79,8 +82,8 @@ export function loadPurchases(): Purchase[] {
     supplierCode: c.sifra_dobavljaca!,
     name: c.naziv!,
     unit: c.jm!,
-    qty: parseRsd(c.kolicina!),
-    price: parseRsd(c.nabavna_cena_bez_pdv!),
+    qty: parseSrDecimal(c.kolicina!),
+    price: parseSrDecimal(c.nabavna_cena_bez_pdv!),
     vatRate: Number(c.pdv_stopa),
     totalInclVat: parseRsd(c.iznos_sa_pdv!),
   }));
@@ -109,7 +112,7 @@ export function loadProducts(): Product[] {
   return raw.artikli.map((p) => ({
     code: p.sifra,
     name: p.naziv,
-    price: p.prodajna_cena,
+    price: new Decimal(p.prodajna_cena),
     vatRate: p.pdv_stopa,
     group: p.grupa,
     noteName: p.veza_otpremnica,

@@ -15,15 +15,16 @@ import {
   type Parsed,
   type Sourced,
 } from './parsing.js';
+import { Decimal, exactMinor, formatSr, parseSrDecimal, toDecimal, type Minor } from './money.js';
 
 export interface InvoiceLine {
   code: string;
   name: string;
-  quantity: number;
+  quantity: Decimal;
   unit: string;
-  unitPrice: number; // excl. VAT
+  unitPrice: Decimal; // excl. VAT
   vatRate: number;
-  lineTotal: number; // incl. VAT
+  lineTotal: Minor; // incl. VAT
   quote: string;
 }
 
@@ -35,7 +36,7 @@ export interface InvoiceDoc {
   issueDate: Sourced<string>; // YYYY-MM-DD
   dueDate: Sourced<string>;
   deliveryNote: Sourced<string>;
-  totalAmount: Sourced<number>; // "Za uplatu"
+  totalAmount: Sourced<Minor>; // "Za uplatu"
   lines: InvoiceLine[];
 }
 
@@ -43,7 +44,7 @@ export interface NoteLine {
   code: string;
   name: string;
   unit: string;
-  quantity: number;
+  quantity: Decimal;
   expiryDate: string; // YYYY-MM-DD or "" when not printed
   quote: string;
 }
@@ -57,20 +58,22 @@ export interface NoteDoc {
 
 // Numbers as printed in one table row or label, token by token, so adjacent
 // columns ("96 kom 79,00 0% 20 9.100,80") are never merged.
-export function numbersIn(quote: string): number[] {
+export function numbersIn(quote: string): Decimal[] {
   return quote
     .split(/\s+/)
     .map((t) => t.replace(/[%:]$/, ''))
     .filter((t) => /^\d{1,3}(\.\d{3})+(,\d+)?$|^\d+(,\d+)?$/.test(t))
-    .map((t) => Number(t.replace(/\./g, '').replace(',', '.')));
+    .map(parseSrDecimal);
 }
 
-const has = (numbers: number[], n: number) => numbers.some((x) => Math.abs(x - n) < 0.005);
+const has = (numbers: Decimal[], amount: Minor) => numbers.some((x) => x.eq(toDecimal(amount)));
 
 // How a value must appear in a printed row: money with cents ("175,00",
-// "9.240,00"), counts and rates as plain numbers ("48", "10").
-const printedAs = (n: number, money: boolean) =>
-  n.toLocaleString('sr-RS', money ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 3 });
+// "9.240,00"), counts and rates as plain numbers ("48", "10", "0,25").
+const printedAs = (n: Decimal | Minor | number, money: boolean) => {
+  const d = typeof n === 'bigint' ? toDecimal(n) : n;
+  return money ? formatSr(d, 2, 2) : formatSr(d, 0, 3);
+};
 const tokensOf = (quote: string) => new Set(quote.split(/\s+/).map((t) => t.replace(/[%:]$/, '')));
 
 function lines<T>(raw: unknown, parse: (item: Record<string, unknown>, i: number) => T): T[] {
@@ -86,6 +89,20 @@ const field = <T>(item: Record<string, unknown>, key: string, i: number, guard: 
   return item[key] as T;
 };
 const anyString = (x: unknown): x is string => typeof x === 'string';
+// Agent answers carry JSON numbers: quantities and unit prices become exact
+// decimals, amounts whole para (an amount with fractions of a para is rejected).
+const decimal = (n: number) => new Decimal(n);
+const amount = (n: number, name: string): Minor => {
+  try {
+    return exactMinor(n);
+  } catch {
+    throw new Error(`${name} must be an amount with at most 2 decimals`);
+  }
+};
+const sourcedAmount = (v: unknown, name: string): Sourced<Minor> => {
+  const s = sourced(v, name, isNumber);
+  return { value: amount(s.value, name), quote: s.quote };
+};
 
 export function parseInvoice(answer: string): Parsed<InvoiceDoc> {
   try {
@@ -101,15 +118,15 @@ export function parseInvoice(answer: string): Parsed<InvoiceDoc> {
         issueDate: sourced(raw.issueDate, 'issueDate', isString),
         dueDate: sourced(raw.dueDate, 'dueDate', isString),
         deliveryNote: sourced(raw.deliveryNote, 'deliveryNote', isString),
-        totalAmount: sourced(raw.totalAmount, 'totalAmount', isNumber),
+        totalAmount: sourcedAmount(raw.totalAmount, 'totalAmount'),
         lines: lines(raw.lines, (item, i) => ({
           code: field(item, 'code', i, isString),
           name: field(item, 'name', i, isString),
-          quantity: field(item, 'quantity', i, isNumber),
+          quantity: decimal(field(item, 'quantity', i, isNumber)),
           unit: field(item, 'unit', i, isString),
-          unitPrice: field(item, 'unitPrice', i, isNumber),
+          unitPrice: decimal(field(item, 'unitPrice', i, isNumber)),
           vatRate: field(item, 'vatRate', i, isNumber),
-          lineTotal: field(item, 'lineTotal', i, isNumber),
+          lineTotal: amount(field(item, 'lineTotal', i, isNumber), `lines[${i}].lineTotal`),
           quote: field(item, 'quote', i, isString),
         })),
       },
@@ -133,7 +150,7 @@ export function parseNote(answer: string): Parsed<NoteDoc> {
           code: field(item, 'code', i, isString),
           name: field(item, 'name', i, isString),
           unit: field(item, 'unit', i, isString),
-          quantity: field(item, 'quantity', i, isNumber),
+          quantity: decimal(field(item, 'quantity', i, isNumber)),
           expiryDate: field(item, 'expiryDate', i, anyString),
           quote: field(item, 'quote', i, isString),
         })),
@@ -163,7 +180,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // What the row actually prints for the quantity: on an invoice the read
 // quantity and the unit after it ("22 kom"); on a delivery note the read unit
 // and the number after it ("kom 120").
-function printedQuantity(quote: string, quantity: number, unit: string, unitFirst: boolean): string | undefined {
+function printedQuantity(quote: string, quantity: Decimal, unit: string, unitFirst: boolean): string | undefined {
   const re = unitFirst
     ? new RegExp(`(?:^|\\s)(${escapeRe(unit)} \\d[\\d.,]*)(?=\\s|$)`, 'u')
     : new RegExp(`(?:^|\\s)(${escapeRe(printedAs(quantity, false))} [\\p{L}.]+)(?=\\s|$)`, 'u');
@@ -185,7 +202,7 @@ function checkDate(problems: string[], name: string, s: Sourced<string>, text: s
 // column (e.g. the expiry date), a longer one could borrow the next row's values.
 const isWholeLine = (quote: string, text: string) => text.split('\n').some((line) => squash(line) === squash(quote));
 
-function checkLine(problems: string[], name: string, quote: string, text: string, code: string, values: { n: number; money: boolean }[]): void {
+function checkLine(problems: string[], name: string, quote: string, text: string, code: string, values: { n: Decimal | Minor | number; money: boolean }[]): void {
   if (!isWholeLine(quote, text)) return void problems.push(`${name}: the quoted row is not a whole row of the document ("${quote}")`);
   if (!compact(quote).includes(compact(code))) return void problems.push(`${name}: the quoted row doesn't contain the code ${code} ("${quote}")`);
   const tokens = tokensOf(quote);
