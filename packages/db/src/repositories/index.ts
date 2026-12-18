@@ -11,6 +11,7 @@ import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
 import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
+import { addCaseReceipts, caseReceiptIds, freeReceipts, openInvoiceCases, pairingCandidates, receiptsWithNoteNo, receiptUse } from './pairing.js';
 import { loadPlanningParams } from './planning.js';
 import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
 import { confirmSupplierAccount, createSupplier, listSupplierAccounts, listSuppliers, proposeSupplierAccount, rejectSupplierAccount, updateSupplier } from './suppliers.js';
@@ -19,6 +20,7 @@ import { loadPriceListText, recordPriceListProposal } from './priceListProposals
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
+export * from './pairing.js';
 export * from './planning.js';
 export * from './priceLists.js';
 export * from './suppliers.js';
@@ -60,6 +62,16 @@ export const repositories: RepositoryEntry[] = [
   ...itemRepositories,
   { name: 'loadDataset', kind: 'read', run: (trx, t) => loadDataset(trx, t.companyId, t.locationId, '2026-01-01', '2026-12-31') },
   { name: 'loadMatchInputs', kind: 'read', run: (trx, t) => loadMatchInputs(trx, t.caseId) },
+  // pairing.ts (E10-T2). Both orgs' fixture suppliers have PIB 100000029, so
+  // these look for the other org's receipts and cases by a PIB that exists
+  // on both sides. receiptUse returns a map; its entry returns the entries.
+  { name: 'receiptsWithNoteNo', kind: 'read', run: (trx, t) => receiptsWithNoteNo(trx, t.companyId, '100000029', 'OT-2026-01184') },
+  { name: 'freeReceipts', kind: 'read', run: (trx, t) => freeReceipts(trx, t.companyId, '100000029', null) },
+  { name: 'receiptUse', kind: 'read', run: async (trx, t) => [...(await receiptUse(trx, [t.receiptId])).entries()] },
+  { name: 'caseReceiptIds', kind: 'read', run: (trx, t) => caseReceiptIds(trx, t.caseId) },
+  { name: 'openInvoiceCases', kind: 'read', run: (trx, t) => openInvoiceCases(trx, t.companyId, '100000029', ['awaiting_receipt', 'awaiting_pairing']) },
+  { name: 'pairingCandidates', kind: 'read', run: (trx, t) => pairingCandidates(trx, t.caseId) },
+  { name: 'addCaseReceipts', kind: 'write', run: (trx, t) => addCaseReceipts(trx, t.orgId, t.caseId, [t.receiptId]) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
   // priceLists.ts and import/priceLists.ts (E07-T3). The other org's
   // supplier, price list or company isn't visible, so each write is rejected

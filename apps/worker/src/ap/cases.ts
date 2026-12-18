@@ -5,6 +5,11 @@
 //
 //   extract_invoice ─► case.pair ─► case.match ─► case.decide
 //   receipt.confirmed ─┘    (input changed) ─┘   approval.recorded ─┘
+//   pair.confirmed (a person: confirmPair) ─┘
+//
+// case.pair pairs by reference through the Pairer (seams.ts, pairing.ts):
+// supplier PIB + delivery-note number. A pair that isn't clear waits for a
+// person in awaiting_pairing.
 //
 // Every job locks what it changes, reads the database, writes its results and
 // sends the next job in one transaction (pg-boss is the outbox, plan D6).
@@ -24,6 +29,7 @@ import { sumMinor } from '../../../../packages/domain/src/money.js';
 import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
 import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
 import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
+import { addCaseReceipts, receiptUse } from '../../../../packages/db/src/repositories/pairing.js';
 import { accountSeenOnInvoice } from '../../../../packages/db/src/repositories/suppliers.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
 import { casTransition } from '../casTransition.js';
@@ -143,49 +149,176 @@ async function pairInvoice(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>
   // A reading that failed verification still goes on: invoice_sources fails,
   // so decide() holds it, and no claim is drafted (E10-T5).
   const invoice = await invoiceReading(trx, p.extractionId);
-  const columns = await invoiceColumns(trx, doc.company_id, doc.id, p.extractionId, invoice);
-  const receiptId = await currentPairer().receiptForInvoice(trx, { companyId: doc.company_id, documentId: doc.id, supplierId: columns.supplier_id, invoice });
-  if (!receiptId) {
-    // TODO(E10-T3): a supplier marked two-way / recurring goes straight to matching (invoice_two_way).
-    await createCase(trx, scope, 'invoice_awaiting_receipt', { ...columns, register_no: columns.invoice_no });
+  const read = await invoiceColumns(trx, doc.company_id, doc.id, p.extractionId, invoice);
+  const columns = { ...read, register_no: read.invoice_no };
+  const pairing = await currentPairer().receiptsForInvoice(trx, { companyId: doc.company_id, documentId: doc.id, caseId: null, supplierId: columns.supplier_id, invoice });
+  if (pairing.kind === 'paired') {
+    await pairNewInvoice(trx, scope, columns, pairing.receiptIds);
     return;
   }
-
-  const receipt = await trx.selectFrom('receipt').select(['id', 'status', 'location_id']).where('id', '=', receiptId).executeTakeFirstOrThrow();
-  if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
-  const waiting = await trx.selectFrom('ap_case').select(['id', 'version']).where('receipt_id', '=', receipt.id).where('state', '=', 'awaiting_invoice').forUpdate().executeTakeFirst();
-  if (waiting) {
-    await trx.updateTable('ap_case').set({ ...columns, register_no: columns.invoice_no, location_id: receipt.location_id }).where('id', '=', waiting.id).execute();
-    const next = await casTransition(trx, waiting.id, 'awaiting_invoice', waiting.version, 'document_paired');
-    await matchCase.send(trx, newMatchRun(p.orgId, waiting.id, next.version));
-    return;
-  }
-  // TODO(E10-T2): a receipt already paired with another invoice (many invoices ↔ one receipt) goes to manual pairing.
-  const caseId = await createCase(trx, scope, 'invoice_paired', { ...columns, register_no: columns.invoice_no, receipt_id: receipt.id, location_id: receipt.location_id });
-  await matchCase.send(trx, newMatchRun(p.orgId, caseId, 1));
+  // TODO(E10-T3): a supplier marked two-way / recurring goes straight to matching (invoice_two_way).
+  const caseId = await createCase(trx, scope, 'invoice_awaiting_receipt', columns);
+  if (pairing.kind === 'ambiguous') await needsPairing(trx, caseId, 1, pairing.reason);
 }
 
+// A new invoice with its receipts. A receipt confirmed before the invoice
+// has its own case waiting (awaiting_invoice): the first such case, in the
+// invoice's receipt order, takes the invoice (document_paired); otherwise a
+// new case is opened (invoice_paired). Other waiting receipt cases are merged
+// into it.
+async function pairNewInvoice(trx: Tx, scope: { orgId: string; companyId: string }, columns: CaseColumns, receiptIds: string[]): Promise<void> {
+  const receipts = await confirmedReceipts(trx, scope.companyId, receiptIds);
+  const waiting = await receiptOnlyCases(trx, receiptIds);
+  const target = receiptIds.map((id) => waiting.find((w) => w.receipt_id === id)).find((w) => w !== undefined);
+  if (target) {
+    await trx.updateTable('ap_case').set(columns).where('id', '=', target.id).execute();
+    await linkReceipts(trx, scope.orgId, target.id, receipts, waiting);
+    const next = await casTransition(trx, target.id, 'awaiting_invoice', target.version, 'document_paired');
+    await matchCase.send(trx, newMatchRun(scope.orgId, target.id, next.version));
+    return;
+  }
+  const caseId = await createCase(trx, scope, 'invoice_paired', { ...columns, receipt_id: receipts[0]!.id, location_id: receipts[0]!.location_id });
+  await linkReceipts(trx, scope.orgId, caseId, receipts, waiting);
+  await matchCase.send(trx, newMatchRun(scope.orgId, caseId, 1));
+}
+
+// A confirmed receipt: pair it with the invoices waiting for it (the Pairer
+// says which to try). Pairing one again may pair it, keep it waiting for
+// further receipts or hand it to a person. A receipt no invoice took opens its
+// own case (awaiting_invoice).
 async function pairReceipt(trx: Tx, p: Extract<PairPayload, { side: 'receipt' }>): Promise<void> {
   const receipt = await trx.selectFrom('receipt').select(['id', 'company_id', 'supplier_id', 'location_id', 'status']).where('id', '=', p.receiptId).executeTakeFirstOrThrow();
   if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
   await lockPairing(trx, receipt.company_id);
-  if (await trx.selectFrom('ap_case').select('id').where('receipt_id', '=', receipt.id).executeTakeFirst()) return; // already paired
+  if (await receiptOnACase(trx, receipt.id)) return; // already paired
 
-  const caseId = await currentPairer().caseForReceipt(trx, { companyId: receipt.company_id, receiptId: receipt.id, supplierId: receipt.supplier_id });
-  const waiting = caseId
-    ? await trx.selectFrom('ap_case').select(['id', 'version']).where('id', '=', caseId).where('state', '=', 'awaiting_receipt').forUpdate().executeTakeFirst()
-    : undefined;
-  if (waiting) {
-    await trx.updateTable('ap_case').set({ receipt_id: receipt.id, location_id: receipt.location_id }).where('id', '=', waiting.id).execute();
-    const next = await casTransition(trx, waiting.id, 'awaiting_receipt', waiting.version, 'document_paired');
-    await matchCase.send(trx, newMatchRun(p.orgId, waiting.id, next.version));
-    return;
+  const pairer = currentPairer();
+  for (const caseId of await pairer.casesForReceipt(trx, { companyId: receipt.company_id, receiptId: receipt.id, supplierId: receipt.supplier_id })) {
+    const c = await lockCase(trx, caseId);
+    if (!c || c.state !== 'awaiting_receipt' || !c.invoice_document_id || !c.invoice_extraction_id) continue;
+    const invoice = await invoiceReading(trx, c.invoice_extraction_id);
+    const pairing = await pairer.receiptsForInvoice(trx, { companyId: c.company_id, documentId: c.invoice_document_id, caseId: c.id, supplierId: c.supplier_id, invoice });
+    if (pairing.kind === 'paired') await pairCaseWith(trx, p.orgId, c, pairing.receiptIds, 'document_paired');
+    else if (pairing.kind === 'ambiguous') await needsPairing(trx, c.id, c.version, pairing.reason);
   }
+  if (await receiptOnACase(trx, receipt.id)) return;
   await createCase(trx, { orgId: p.orgId, companyId: receipt.company_id }, 'receipt_confirmed', {
     supplier_id: receipt.supplier_id,
     receipt_id: receipt.id,
     location_id: receipt.location_id,
   });
+}
+
+// ── pairing helpers (E10-T2) ───────────────────────────────────────────────
+
+type CaseColumns = Parameters<typeof createCase>[3];
+
+const receiptOnACase = async (trx: Tx, receiptId: string) =>
+  !!(await trx.selectFrom('ap_case').select('id').where('receipt_id', '=', receiptId).executeTakeFirst()) ||
+  !!(await trx.selectFrom('ap_case_receipt').select('id').where('receipt_id', '=', receiptId).executeTakeFirst());
+
+// The receipts in the given order; each must be a confirmed receipt of the company.
+async function confirmedReceipts(trx: Tx, companyId: string, receiptIds: string[]) {
+  if (!receiptIds.length) throw new Error('case.pair: no receipts to pair');
+  const rows = await trx.selectFrom('receipt').select(['id', 'company_id', 'status', 'location_id']).where('id', 'in', receiptIds).execute();
+  return receiptIds.map((id) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r || r.company_id !== companyId) throw new Error(`case.pair: receipt ${id} is not a receipt of this company`);
+    if (r.status !== 'confirmed') throw new Error(`case.pair: receipt ${id} is not confirmed`);
+    return r;
+  });
+}
+
+// The cases that hold one of these receipts and wait for its invoice.
+const receiptOnlyCases = (trx: Tx, receiptIds: string[]) =>
+  trx
+    .selectFrom('ap_case')
+    .select(['id', 'version', 'receipt_id'])
+    .where('receipt_id', 'in', receiptIds)
+    .where('state', '=', 'awaiting_invoice')
+    .where('invoice_document_id', 'is', null)
+    .orderBy('created_at')
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+
+// Gives an invoice case its receipts: the first as ap_case.receipt_id, the
+// others in ap_case_receipt. A receipt's own waiting case (awaiting_invoice)
+// is closed as merged into this one. The receipts themselves are not
+// touched: they stay our receiving record.
+async function linkReceipts(trx: Tx, orgId: string, caseId: string, receipts: { id: string; location_id: string }[], waiting: { id: string; version: number }[]): Promise<void> {
+  const [first, ...more] = receipts;
+  await trx.updateTable('ap_case').set({ receipt_id: first!.id, location_id: first!.location_id, state_reason: null }).where('id', '=', caseId).execute();
+  for (const w of waiting) {
+    if (w.id === caseId) continue;
+    await casTransition(trx, w.id, 'awaiting_invoice', w.version, 'case_closed');
+    await trx.updateTable('ap_case').set({ state_reason: `merged into case ${caseId}` }).where('id', '=', w.id).execute();
+    await recordEvent(trx, 'case.merged', { entity: 'ap_case', id: w.id }, { into: caseId });
+  }
+  await addCaseReceipts(
+    trx,
+    orgId,
+    caseId,
+    more.map((r) => r.id)
+  );
+}
+
+// An invoice case that already exists (awaiting_receipt, awaiting_pairing
+// when a person confirms, or needs_manual_reading when a person entered its
+// invoice: rereadCase) gets its receipts and goes to matching. Returns the
+// match job's id.
+async function pairCaseWith(
+  trx: Tx,
+  orgId: string,
+  c: { id: string; company_id: string; state: CaseState; version: number },
+  receiptIds: string[],
+  event: 'document_paired' | 'pair_confirmed' | 'fields_entered'
+): Promise<string> {
+  const receipts = await confirmedReceipts(trx, c.company_id, receiptIds);
+  await linkReceipts(trx, orgId, c.id, receipts, await receiptOnlyCases(trx, receiptIds));
+  const next = await casTransition(trx, c.id, c.state, c.version, event);
+  return matchCase.send(trx, newMatchRun(orgId, c.id, next.version));
+}
+
+// An invoice case waiting for its receipt that a person must pair
+// (pairing_ambiguous); the reason is shown on the case.
+async function needsPairing(trx: Tx, caseId: string, version: number, reason: string): Promise<void> {
+  await casTransition(trx, caseId, 'awaiting_receipt', version, 'pairing_ambiguous');
+  await trx.updateTable('ap_case').set({ state_reason: reason }).where('id', '=', caseId).execute();
+  await recordEvent(trx, 'case.pairing_needed', { entity: 'ap_case', id: caseId }, { reason });
+}
+
+// A bookkeeper confirms which confirmed receipts belong to a case awaiting
+// pairing (pair_confirmed → matching): from the candidates the case view
+// shows (repositories/pairing.ts pairingCandidates) or any other confirmed
+// receipt of the company. The match then checks supplier, reference and
+// lines as for any pair, so a wrong pair is held, never paid. A receipt that
+// another invoice case already uses can't be paired again (many invoices for
+// one receipt stay manual in the MVP). Audited with the user. Runs in the
+// caller's transaction (events.ts pairConfirmed); returns the match job's id.
+export async function confirmPair(trx: Tx, a: { orgId: string; caseId: string; receiptIds: string[]; userId: string; reason?: string }): Promise<string> {
+  if (!a.receiptIds.length) throw new Error(`case ${a.caseId}: choose at least one receipt`);
+  if (new Set(a.receiptIds).size !== a.receiptIds.length) throw new Error(`case ${a.caseId}: a receipt is listed twice`);
+  const scope = await trx.selectFrom('ap_case').select('company_id').where('id', '=', a.caseId).executeTakeFirst();
+  if (!scope) throw new Error(`case ${a.caseId} not found`);
+  await lockPairing(trx, scope.company_id);
+  const c = await lockCase(trx, a.caseId);
+  if (!c || c.state !== 'awaiting_pairing') throw new Error(`case ${a.caseId}: only a case awaiting pairing can be paired by hand (it is ${c?.state ?? 'not found'})`);
+  const used = await receiptUse(trx, a.receiptIds);
+  for (const id of a.receiptIds) {
+    const by = used.get(id);
+    if (by) throw new Error(`case ${c.id}: receipt ${id} is already paired with case ${by}`);
+  }
+  const jobId = await pairCaseWith(trx, a.orgId, c, a.receiptIds, 'pair_confirmed');
+  await audit(trx, {
+    actor: { userId: a.userId },
+    action: 'case.pair_confirmed',
+    entity: 'ap_case',
+    id: c.id,
+    before: { state: c.state, reason: c.state_reason },
+    after: { state: 'matching', receiptIds: a.receiptIds, reason: a.reason ?? null },
+  });
+  return jobId;
 }
 
 // States in which a person's reading replaces the case's invoice reading:
@@ -199,9 +332,10 @@ type CaseRow = NonNullable<Awaited<ReturnType<typeof lockCase>>>;
 // person's reading (method 'manual', enterReading in manualReading.ts)
 // replaces it: an agent reads a document once, so a repeated agent reading or
 // pair job changes nothing. The case gets the entered invoice and goes on:
-//   needs_manual_reading,  paired with its confirmed receipt if there is one
+//   needs_manual_reading,  paired by the Pairer like a new invoice
 //   awaiting_receipt       (fields_entered / document_paired → matching),
-//                          else awaiting_receipt
+//                          else awaiting_receipt, or awaiting_pairing when
+//                          the pair is unclear
 //   awaiting_pairing       waits for the person who pairs it (E10-T2)
 //   matching and decided   matched again (case.match: input_changed)
 // Entered readings go through the same checks: invoice_sources verifies them
@@ -236,32 +370,18 @@ async function rereadCase(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>,
   }
 
   // needs_manual_reading or awaiting_receipt: the case has no receipt yet.
-  const receiptId = await currentPairer().receiptForInvoice(trx, { companyId: c.company_id, documentId: p.documentId, supplierId: columns.supplier_id, invoice });
-  if (!receiptId) {
-    await trx.updateTable('ap_case').set(columns).where('id', '=', c.id).execute();
-    if (c.state === 'needs_manual_reading') await casTransition(trx, c.id, c.state, c.version, 'invoice_awaiting_receipt');
+  // Paired as a new invoice would be (E10-T2): a receipt waiting in its own
+  // case (awaiting_invoice) moves to this case and that one closes
+  // (linkReceipts); an unclear pair goes to a person (awaiting_pairing).
+  await trx.updateTable('ap_case').set(columns).where('id', '=', c.id).execute();
+  const pairing = await currentPairer().receiptsForInvoice(trx, { companyId: c.company_id, documentId: p.documentId, caseId: c.id, supplierId: columns.supplier_id, invoice });
+  if (pairing.kind === 'paired') {
+    await pairCaseWith(trx, p.orgId, c, pairing.receiptIds, c.state === 'needs_manual_reading' ? 'fields_entered' : 'document_paired');
     return;
   }
-  const receipt = await trx.selectFrom('receipt').select(['id', 'status', 'location_id']).where('id', '=', receiptId).executeTakeFirstOrThrow();
-  if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
-  // While the invoice couldn't be read its receipt opened a case of its own
-  // (awaiting_invoice): the receipt moves to this case and that one closes.
-  const waiting = await trx
-    .selectFrom('ap_case')
-    .select(['id', 'version'])
-    .where('receipt_id', '=', receipt.id)
-    .where('state', '=', 'awaiting_invoice')
-    .where('id', '<>', c.id)
-    .forUpdate()
-    .executeTakeFirst();
-  if (waiting) {
-    await casTransition(trx, waiting.id, 'awaiting_invoice', waiting.version, 'case_closed');
-    await trx.updateTable('ap_case').set({ receipt_id: null, state_reason: `receipt paired with case ${c.id}, whose invoice was entered by hand` }).where('id', '=', waiting.id).execute();
-  }
-  // TODO(E10-T2): a receipt already paired with another invoice goes to manual pairing.
-  await trx.updateTable('ap_case').set({ ...columns, receipt_id: receipt.id, location_id: receipt.location_id }).where('id', '=', c.id).execute();
-  const next = await casTransition(trx, c.id, c.state, c.version, c.state === 'needs_manual_reading' ? 'fields_entered' : 'document_paired');
-  await matchCase.send(trx, newMatchRun(p.orgId, c.id, next.version));
+  let version = c.version;
+  if (c.state === 'needs_manual_reading') version = (await casTransition(trx, c.id, c.state, c.version, 'invoice_awaiting_receipt')).version;
+  if (pairing.kind === 'ambiguous') await needsPairing(trx, c.id, version, pairing.reason);
 }
 
 // A corrected invoice for a held case or one rejected in SEF (decided

@@ -3,7 +3,8 @@
 //              latest invoice extraction of the document) and the text it was
 //              read from; registerNo = ap_case.register_no (the original's
 //              number for a corrected invoice);
-//   receipt    our confirmed receiving record: its lines, number and date,
+//   receipt    our confirmed receiving record (and moreReceipts, the case's
+//              later receipts from ap_case_receipt, E10-T2): its lines, number and date,
 //              with the delivery note's text and the note extraction's header
 //              quotes (and PIB), so verifyNote still checks every value
 //              against the printed note. The note is never replaced;
@@ -26,7 +27,7 @@
 
 import { sql } from 'kysely';
 
-import type { MatchInput, Policy, Supplier } from '../../../domain/src/ap.js';
+import type { MatchInput, Policy, ReceiptInput, Supplier } from '../../../domain/src/ap.js';
 import type { InvoiceDoc, NoteDoc, NoteLine } from '../../../domain/src/documents.js';
 import { compact } from '../../../domain/src/parsing.js';
 import { priceLinesOn } from '../../../domain/src/priceLists.js';
@@ -58,35 +59,15 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
   }
   const invoiceDoc = invoiceRow.payload as InvoiceDoc;
 
-  const receipt = await trx.selectFrom('receipt').selectAll().where('id', '=', c.receipt_id).executeTakeFirst();
-  if (!receipt) throw new Error(`${where}: receipt ${c.receipt_id} not found`);
-  if (receipt.status !== 'confirmed') throw new Error(`${where}: receipt ${receipt.id} is not confirmed`);
-  if (!receipt.delivery_note_document_id) throw new Error(`${where}: receipt ${receipt.id} has no delivery note document`);
-  const noteRow = await latestExtraction(trx, receipt.delivery_note_document_id, 'delivery_note');
-  if (!noteRow) throw new Error(`${where}: delivery note ${receipt.delivery_note_document_id} has no extraction`);
-  const noteHeader = noteRow.payload as NoteDoc;
-
-  const lines = await trx.selectFrom('receipt_line').selectAll().where('receipt_id', '=', receipt.id).orderBy('line_no').execute();
-  const noteLines: NoteLine[] = lines.map((l) => {
-    const sources = Object.fromEntries(Object.entries(l.sources).map(([field, ref]) => [field, sourceRef(ref, `receipt_line ${l.id} sources.${field}`)]));
-    return {
-      code: l.supplier_code,
-      name: l.name,
-      unit: l.unit,
-      quantity: l.quantity,
-      expiryDate: l.expiry_date ?? '',
-      quote: sources.quantity?.quote ?? sources.code?.quote ?? '',
-    };
-  });
-  const note: NoteDoc = {
-    noteNumber: { value: receipt.delivery_note_no ?? noteHeader.noteNumber.value, quote: noteHeader.noteNumber.quote },
-    supplierPib: noteHeader.supplierPib,
-    deliveryDate: { value: receipt.delivery_date, quote: noteHeader.deliveryDate.quote },
-    lines: noteLines,
-  };
+  const { input: receipt, deliveryDate: day } = await receiptInput(trx, where, c.receipt_id);
+  // One invoice for several partial deliveries (E10-T2): the case's later
+  // receipts, in order. Prices and the supplier are looked up on the first
+  // receipt's delivery date.
+  const later = await trx.selectFrom('ap_case_receipt').select('receipt_id').where('case_id', '=', c.id).orderBy('ordinal').execute();
+  const moreReceipts: ReceiptInput[] = [];
+  for (const r of later) moreReceipts.push((await receiptInput(trx, where, r.receipt_id)).input);
 
   const registerNo = c.register_no ?? invoiceDoc.invoiceNumber.value;
-  const day = receipt.delivery_date;
   const supplier = await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day, invoiceDoc.supplierAccount.value);
   const listed = supplier ? await priceListLinesOn(trx, supplier.id, day) : null;
   const priceLines = listed
@@ -114,7 +95,8 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
 
   return {
     invoice: { doc: invoiceDoc, text: await documentText(trx, c.invoice_document_id), ref: await documentRef(trx, c.invoice_document_id), registerNo },
-    receipt: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
+    receipt,
+    ...(moreReceipts.length ? { moreReceipts } : {}),
     priceLines,
     priceSource: listed ? 'price_list' : 'purchase_register',
     registerRef: { locator: { kind: 'row', table: listed ? 'price_list_line' : 'purchase_register_line', id: '' } },
@@ -122,6 +104,41 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
     masterRef: { locator: { kind: 'row', table: 'supplier', id: '' } },
     payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
     policy: policyOf(company.approval_policy, `company ${c.company_id} approval_policy`),
+  };
+}
+
+// One confirmed receipt as the match sees it: its lines, number and date,
+// with the delivery note's text and header quotes.
+async function receiptInput(trx: Tx, where: string, receiptId: string): Promise<{ input: ReceiptInput; deliveryDate: string }> {
+  const receipt = await trx.selectFrom('receipt').selectAll().where('id', '=', receiptId).executeTakeFirst();
+  if (!receipt) throw new Error(`${where}: receipt ${receiptId} not found`);
+  if (receipt.status !== 'confirmed') throw new Error(`${where}: receipt ${receipt.id} is not confirmed`);
+  if (!receipt.delivery_note_document_id) throw new Error(`${where}: receipt ${receipt.id} has no delivery note document`);
+  const noteRow = await latestExtraction(trx, receipt.delivery_note_document_id, 'delivery_note');
+  if (!noteRow) throw new Error(`${where}: delivery note ${receipt.delivery_note_document_id} has no extraction`);
+  const noteHeader = noteRow.payload as NoteDoc;
+
+  const lines = await trx.selectFrom('receipt_line').selectAll().where('receipt_id', '=', receipt.id).orderBy('line_no').execute();
+  const noteLines: NoteLine[] = lines.map((l) => {
+    const sources = Object.fromEntries(Object.entries(l.sources).map(([field, ref]) => [field, sourceRef(ref, `receipt_line ${l.id} sources.${field}`)]));
+    return {
+      code: l.supplier_code,
+      name: l.name,
+      unit: l.unit,
+      quantity: l.quantity,
+      expiryDate: l.expiry_date ?? '',
+      quote: sources.quantity?.quote ?? sources.code?.quote ?? '',
+    };
+  });
+  const note: NoteDoc = {
+    noteNumber: { value: receipt.delivery_note_no ?? noteHeader.noteNumber.value, quote: noteHeader.noteNumber.quote },
+    supplierPib: noteHeader.supplierPib,
+    deliveryDate: { value: receipt.delivery_date, quote: noteHeader.deliveryDate.quote },
+    lines: noteLines,
+  };
+  return {
+    input: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
+    deliveryDate: receipt.delivery_date,
   };
 }
 

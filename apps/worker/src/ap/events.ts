@@ -7,7 +7,7 @@
 
 import { recordEvent } from '../../../../packages/db/src/audit.js';
 import type { Tx } from '../../../../packages/db/src/tx.js';
-import { decideCase, holdRejectedApproval, lastDecision, matchCase, newMatchRun, pairCase, REMATCHABLE } from './cases.js';
+import { confirmPair, decideCase, holdRejectedApproval, lastDecision, matchCase, newMatchRun, pairCase, REMATCHABLE } from './cases.js';
 import { extractInvoiceJob, extractNoteJob } from './extract.js';
 
 interface Org {
@@ -31,6 +31,18 @@ export async function documentReceived(trx: Tx, { orgId, documentId }: Org & { d
 export async function receiptConfirmed(trx: Tx, { orgId, receiptId }: Org & { receiptId: string }): Promise<string> {
   await recordEvent(trx, 'receipt.confirmed', { entity: 'receipt', id: receiptId }, {});
   return pairCase.send(trx, { orgId, side: 'receipt', receiptId });
+}
+
+// A bookkeeper paired a case awaiting pairing with one or more confirmed
+// receipts (E10-T2): the case goes to matching. Audited with the user in
+// confirmPair; throws, so the caller's transaction rolls back, when the case
+// isn't awaiting pairing or a receipt can't be paired. Returns the match job id.
+export async function pairConfirmed(
+  trx: Tx,
+  { orgId, caseId, receiptIds, userId, reason }: Org & { caseId: string; receiptIds: string[]; userId: string; reason?: string }
+): Promise<string> {
+  await recordEvent(trx, 'pair.confirmed', { entity: 'ap_case', id: caseId }, { receiptIds, userId });
+  return confirmPair(trx, { orgId, caseId, receiptIds, userId, ...(reason !== undefined ? { reason } : {}) });
 }
 
 // The supplier's agreed prices changed (for now its purchase_register_line

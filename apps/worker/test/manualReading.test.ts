@@ -3,7 +3,9 @@
 // the recorded clerks, test/ideal.ts); the bookkeeper enters those invoices
 // by hand, and each case reaches the same decision as with the recorded
 // answer (the pinned map of pipeline.test.ts). One invoice's receipt is
-// confirmed before its fields are entered, the other's after.
+// confirmed before its fields are entered, the other's after. The real
+// pairing (E10-T2, ap/pairing.ts) pairs them by supplier PIB and
+// delivery-note number.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -20,7 +22,7 @@ import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
 import { idealInvoice, idealNote } from '../../../test/ideal.js';
 import { documentReceived, receiptConfirmed } from '../src/ap/events.js';
 import { enterReading } from '../src/ap/manualReading.js';
-import { configurePipeline, type Pairer, type Provider } from '../src/ap/seams.js';
+import { configurePipeline, type Provider } from '../src/ap/seams.js';
 import { startBoss, stopBoss } from '../src/boss.js';
 import { JOBS, startWorker } from '../src/index.js';
 import { createBossDatabase, SKIP_WITHOUT_DB, waitFor } from './helpers.js';
@@ -39,27 +41,6 @@ const failingProvider =
     const output = task.name === 'extract_invoice' ? idealInvoice(text) : idealNote(text);
     return { ok: true, output: output as never, raw: toJsonb(output), callId: 'fake', model: 'fake', usage: { inputTokens: 0, outputTokens: 0 }, costMicros: 0 };
   };
-
-// As pipeline.test.ts: pairs by the demo's document ids (E10-T2 stand-in).
-function demoPairer(documents: DemoTenant['documents']): Pairer {
-  const noteOf = new Map([...documents.values()].map((d) => [d.invoice, d.note]));
-  const invoiceOf = new Map([...documents.values()].map((d) => [d.note, d.invoice]));
-  return {
-    async receiptForInvoice(trx, { documentId }) {
-      const note = noteOf.get(documentId);
-      if (!note) return null;
-      const r = await trx.selectFrom('receipt').select('id').where('delivery_note_document_id', '=', note).where('status', '=', 'confirmed').executeTakeFirst();
-      return r?.id ?? null;
-    },
-    async caseForReceipt(trx, { receiptId }) {
-      const r = await trx.selectFrom('receipt').select('delivery_note_document_id').where('id', '=', receiptId).executeTakeFirstOrThrow();
-      const invoice = r.delivery_note_document_id ? invoiceOf.get(r.delivery_note_document_id) : undefined;
-      if (!invoice) return null;
-      const c = await trx.selectFrom('ap_case').select('id').where('invoice_document_id', '=', invoice).executeTakeFirst();
-      return c?.id ?? null;
-    },
-  };
-}
 
 async function confirmNote(trx: Tx, demo: DemoTenant, noteDocumentId: string): Promise<void> {
   const e = await trx.selectFrom('extraction').select('payload').where('document_id', '=', noteDocumentId).where('payload_kind', '=', 'delivery_note').executeTakeFirstOrThrow();
@@ -94,7 +75,6 @@ test('a failed reading goes to manual entry, then to the same decision as the re
     const approval = await tenant((trx) => pairOf(trx, demo, NEEDS_APPROVAL));
     configurePipeline({
       provider: failingProvider(new Set([ready.invoice, approval.invoice])),
-      pairer: demoPairer(demo.documents),
       storeOutput: async (orgId, callId, attempt) => ({ key: `org/${orgId}/agent_call/${callId}/${attempt}`, version: 'v1' }),
     });
     await startBoss({ connectionString: t.appUrl, schedule: false });
@@ -127,7 +107,7 @@ test('a failed reading goes to manual entry, then to the same decision as the re
     }
 
     // With its receipt confirmed, the first is matched and decided; the receipt's
-    // own case closes. The second waits for its receipt, then is decided too.
+    // own case is merged into it and closes. The second waits for its receipt, then is decided too.
     await waitFor('the first case to be decided', async () => DECIDED.includes((await caseOf(ready.invoice))?.state ?? ''));
     await waitFor('the second case to await its receipt', async () => (await caseOf(approval.invoice))?.state === 'awaiting_receipt');
     await tenant((trx) => confirmNote(trx, demo, approval.note));
@@ -137,8 +117,8 @@ test('a failed reading goes to manual entry, then to the same decision as the re
     assert.deepEqual(Object.fromEntries(all.filter((c) => c.invoice_no).map((c) => [c.invoice_no, c.state])), PINNED);
     const closed = all.filter((c) => c.state === 'closed');
     assert.equal(closed.length, 1);
-    assert.equal(closed[0]!.receipt_id, null);
-    assert.match(closed[0]!.state_reason ?? '', /entered by hand/);
+    assert.equal(closed[0]!.invoice_document_id, null);
+    assert.equal(closed[0]!.state_reason, `merged into case ${(await caseOf(ready.invoice))!.id}`);
 
     // The readings are stored as manual, verified, with a user source per value.
     const readings = await tenant((trx) =>

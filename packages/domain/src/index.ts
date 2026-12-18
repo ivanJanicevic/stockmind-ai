@@ -7,6 +7,7 @@ export * from './documents.js';
 export * from './findings.js';
 export * from './items.js';
 export * from './money.js';
+export * from './pairing.js';
 export * from './parsing.js';
 export * from './payments.js';
 export * from './pdf.js';

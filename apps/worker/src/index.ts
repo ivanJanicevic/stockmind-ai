@@ -40,8 +40,8 @@ export async function startWorker(db: Db, jobs: readonly AnyJob[], options: Work
 async function main(): Promise<void> {
   const db = createDb();
   // TODO(E02-T2): configurePipeline({ provider }) with the real AgentRuntime
-  // adapter. Until then every reading fails closed into needs_manual_reading,
-  // and TODO(E10-T2) nothing pairs on its own (ap/seams.ts).
+  // adapter. Until then every reading fails closed into needs_manual_reading.
+  // Pairing is by reference (ap/pairing.ts), the default in ap/seams.ts.
   await startBoss();
   await startWorker(db, JOBS);
   const shutdown = async () => {

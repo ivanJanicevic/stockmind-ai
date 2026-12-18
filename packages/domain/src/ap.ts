@@ -4,7 +4,8 @@
 
 import type { Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
-import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
+import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, Decimal, type Minor, type VatRounding } from './money.js';
+import { sameNoteRefs } from './pairing.js';
 import { compact } from './parsing.js';
 import { withinTolerance, type PriceLine, type PriceTolerance } from './priceLists.js';
 import type { SourceRef } from './sources.js';
@@ -96,6 +97,13 @@ export const MATCH_DEFAULTS: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePar
   vatRounding: VAT_ROUNDING_DEFAULT,
 };
 
+// One confirmed receiving record and the delivery note's text it cites.
+export interface ReceiptInput {
+  doc: NoteDoc;
+  text: string;
+  ref: SourceRef;
+}
+
 // The pure inputs of the three-way match.
 export interface MatchInput {
   // The invoice as read by the clerk, the text it was read from and how that
@@ -103,7 +111,11 @@ export interface MatchInput {
   // number, or the original's for a corrected invoice.
   invoice: { doc: InvoiceDoc; text: string; ref: SourceRef; registerNo: string };
   // Our confirmed receiving record; for now the delivery note as read.
-  receipt: { doc: NoteDoc; text: string; ref: SourceRef };
+  receipt: ReceiptInput;
+  // Further receipts when one invoice covers several partial deliveries
+  // (E10-T2), after `receipt` in the order the invoice cites them. Absent for
+  // the usual single receipt, which is then matched exactly as before.
+  moreReceipts?: ReceiptInput[];
   // Agreed price lines for this invoice and where they come from: the
   // supplier's price-list lines valid on the delivery date, or (no price list
   // yet, the default) the invoice's purchase register rows. registerRef cites
@@ -124,11 +136,13 @@ const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : 
 
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
-export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
+export function matchInvoice({ invoice, receipt, moreReceipts = [], priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
   const inv = invoice.doc;
   const note = receipt.doc;
   const invSrc = invoice.ref;
-  const noteSrc = receipt.ref;
+  const receipts = [receipt, ...moreReceipts];
+  const several = receipts.length > 1;
+  const noteSrcs = receipts.map((r) => r.ref);
   const checks: Check[] = [];
   const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) =>
     checks.push({ name, ok, blocking, detail, impactRsd, sources });
@@ -138,9 +152,9 @@ export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purc
     p.tolerance ?? (policy.priceTolerancePct !== undefined ? { pct: policy.priceTolerancePct } : { para: policy.priceTolerancePara });
 
   const invoiceProblems = verifyInvoice(inv, invoice.text);
-  const noteProblems = verifyNote(note, receipt.text);
+  const noteProblems = receipts.flatMap((r) => verifyNote(r.doc, r.text).map((p) => (several ? `${r.doc.noteNumber.value}: ${p}` : p)));
   add('invoice_sources', !invoiceProblems.length, invoiceProblems.join('; ') || 'every extracted value matches a quote in the invoice', [invSrc]);
-  add('note_sources', !noteProblems.length, noteProblems.join('; ') || 'every extracted value matches a quote in the delivery note', [noteSrc]);
+  add('note_sources', !noteProblems.length, noteProblems.join('; ') || `every extracted value matches a quote in the delivery note${several ? 's' : ''}`, noteSrcs);
 
   add('known_supplier', !!supplier, supplier ? `PIB ${inv.supplierPib.value} = ${supplier.naziv}` : `PIB ${inv.supplierPib.value} not in supplier master`, [invSrc, supplier?.source ?? masterRef]);
   add(
@@ -149,8 +163,16 @@ export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purc
     supplier ? `invoice account ${inv.supplierAccount.value}, master ${supplier.racun}` : `invoice account ${inv.supplierAccount.value}, no master record`,
     [invSrc, supplier?.accountSource ?? masterRef]
   );
-  add('same_supplier', compact(note.supplierPib.value) === compact(inv.supplierPib.value), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${note.supplierPib.value}`, [invSrc, noteSrc]);
-  add('note_reference', compact(inv.deliveryNote.value) === compact(note.noteNumber.value), `invoice refers to ${inv.deliveryNote.value}, delivery note is ${note.noteNumber.value}`, [invSrc, noteSrc]);
+  const notePibs = receipts.map((r) => r.doc.supplierPib.value);
+  add('same_supplier', notePibs.every((pib) => compact(pib) === compact(inv.supplierPib.value)), `invoice PIB ${inv.supplierPib.value}, delivery note PIB ${notePibs.join(', ')}`, [invSrc, ...noteSrcs]);
+  // Several receipts: the invoice must cite exactly their note numbers (pairing.ts).
+  const noteNos = receipts.map((r) => r.doc.noteNumber.value);
+  add(
+    'note_reference',
+    several ? sameNoteRefs(inv.deliveryNote.value, noteNos) : compact(inv.deliveryNote.value) === compact(note.noteNumber.value),
+    `invoice refers to ${inv.deliveryNote.value}, delivery note${several ? 's are' : ' is'} ${noteNos.join(', ')}`,
+    [invSrc, ...noteSrcs]
+  );
 
   // A corrected invoice is matched against the agreed lines of the invoice it
   // replaces; its own number may be new or the same.
@@ -167,25 +189,32 @@ export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purc
   // the issue date.
   const received = register[0]?.date;
   if (received !== undefined) {
-    add('delivery_date', note.deliveryDate.value === received, `delivery note dated ${note.deliveryDate.value}, received ${received} in the purchase register`, [noteSrc, register[0]!.source]);
+    const dates = receipts.map((r) => r.doc.deliveryDate.value);
+    add('delivery_date', dates.every((d) => d === received), `delivery note${several ? 's' : ''} dated ${dates.join(', ')}, received ${received} in the purchase register`, [...noteSrcs, register[0]!.source]);
   }
   add('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
 
   for (const line of inv.lines) {
-    const delivered = note.lines.find((n) => n.code === line.code);
+    // The first line with the code on each receipt; several receipts add up.
+    const deliveries = receipts.flatMap((r) => {
+      const l = r.doc.lines.find((n) => n.code === line.code);
+      return l ? [{ receipt: r, line: l }] : [];
+    });
+    const delivered =
+      deliveries.length === 0 ? undefined : deliveries.length === 1 ? deliveries[0]!.line.quantity : deliveries.reduce((sum, d) => sum.plus(d.line.quantity), new Decimal(0));
     const agreed = register.find((p) => p.supplierCode === line.code);
-    const lineRef = [invSrc, ...(delivered ? [noteSrc] : []), ...(agreed ? [agreed.source] : [])];
+    const lineRef = [invSrc, ...deliveries.map((d) => d.receipt.ref), ...(agreed ? [agreed.source] : [])];
     const label = `${line.code} ${line.name}`;
 
     if (!delivered) {
       add(`not_delivered ${line.code}`, false, `${label}: invoiced ${line.quantity} ${line.unit} but not on the delivery note`, lineRef, line.lineTotal);
-    } else if (!delivered.quantity.eq(line.quantity)) {
+    } else if (!delivered.eq(line.quantity)) {
       add(
         `quantity ${line.code}`,
         false,
-        `${label}: invoiced ${line.quantity}, delivered ${delivered.quantity} ${line.unit}`,
+        `${label}: invoiced ${line.quantity}, delivered ${delivered} ${line.unit}`,
         lineRef,
-        withVat(line.quantity.minus(delivered.quantity).times(line.unitPrice), line.vatRate, vat.mode)
+        withVat(line.quantity.minus(delivered).times(line.unitPrice), line.vatRate, vat.mode)
       );
     }
 
@@ -214,19 +243,24 @@ export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purc
       add(`line_total ${line.code}`, false, `${label}: ${line.quantity} × ${money(line.unitPrice)} + ${line.vatRate}% VAT = ${money(expected)}, invoice says ${money(line.lineTotal)}`, [invSrc]);
     }
 
-    if (delivered?.expiryDate) {
-      const days = daysFrom(note.deliveryDate.value, delivered.expiryDate);
+    // Each receipt's lot against that receipt's delivery date.
+    for (const d of deliveries) {
+      if (!d.line.expiryDate) continue;
+      const deliveredOn = d.receipt.doc.deliveryDate.value;
+      const days = daysFrom(deliveredOn, d.line.expiryDate);
       if (days < 0) {
-        add(`expired ${line.code}`, false, `${label}: expired ${delivered.expiryDate}, delivered ${note.deliveryDate.value}`, lineRef, line.lineTotal);
+        add(`expired ${line.code}`, false, `${label}: expired ${d.line.expiryDate}, delivered ${deliveredOn}`, lineRef, line.lineTotal);
       } else if (days <= policy.shortExpiryDays) {
-        add(`short_expiry ${line.code}`, false, `${label}: expires ${delivered.expiryDate}, ${days} days after delivery`, lineRef, ZERO, false);
+        add(`short_expiry ${line.code}`, false, `${label}: expires ${d.line.expiryDate}, ${days} days after delivery`, lineRef, ZERO, false);
       }
     }
   }
 
-  for (const n of note.lines) {
-    if (!inv.lines.some((l) => l.code === n.code)) {
-      add(`not_invoiced ${n.code}`, false, `${n.code} ${n.name}: delivered ${n.quantity} ${n.unit} but not invoiced`, [noteSrc], ZERO, false);
+  for (const r of receipts) {
+    for (const n of r.doc.lines) {
+      if (!inv.lines.some((l) => l.code === n.code)) {
+        add(`not_invoiced ${n.code}`, false, `${n.code} ${n.name}: delivered ${n.quantity} ${n.unit} but not invoiced`, [r.ref], ZERO, false);
+      }
     }
   }
 
