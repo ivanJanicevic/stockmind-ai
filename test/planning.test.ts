@@ -95,9 +95,9 @@ function tiny(opts: { lotQty: number; expiry: string; dailySales: number; days: 
     sales,
     purchases,
     costs: [],
-    products: [{ code: 1, name: 'Sok', price: new Decimal(opts.price ?? 120), vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }, { code: 2, name: 'Other', price: new Decimal(100), vatRate: 20, group: 'x', noteName: null }],
-    materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
-    recipes: new Map([[1, [{ material: 'Sok 0,2 l', qty: 1 }]], [2, []]]),
+    products: [{ code: 1, source: ref(FILES.products), name: 'Sok', price: new Decimal(opts.price ?? 120), vatRate: 20, group: 'sok', noteName: 'Sok 0,2 l' }, { code: 2, source: ref(FILES.products), name: 'Other', price: new Decimal(100), vatRate: 20, group: 'x', noteName: null }],
+    materials: new Map([['Sok 0,2 l', { key: 'Sok 0,2 l', source: ref(FILES.recipes), noteName: 'Sok 0,2 l', unit: 'kom', factor: 1, supplierCodes: ['S-1'] }]]),
+    recipes: new Map([[1, [{ material: 'Sok 0,2 l', source: ref(FILES.recipes), qty: 1 }]], [2, []]]),
   };
   return { ds, lots: [{ locationId: main, noteNo: 'OT-1', deliveryDate: start, code: 'S-1', quantity: new Decimal(opts.lotQty), expiryDate: opts.expiry, source: ref('test') }] };
 }
@@ -133,7 +133,14 @@ test('replenishment: no quantity without lead time; quantity formula with parame
   assert.match(missing!.missing.join(), /lead time.*safety stock/);
   assert.match(missing!.missing.join(), /physical stock count/);
 
-  const params: PlanningParams = { synthetic: true, leadTimeDays: { 'Dobavljač (izmišljeno)': 2 }, safetyStockDays: 3, reviewPeriodDays: 7 };
+  const params: PlanningParams = {
+    synthetic: true,
+    leadTimeDays: { 'Dobavljač (izmišljeno)': 2 },
+    leadTimeSources: { 'Dobavljač (izmišljeno)': ref(FILES.planning) },
+    safetyStockDays: 3,
+    reviewPeriodDays: 7,
+    source: ref(FILES.planning),
+  };
   const [r] = replenishment(t, rows, params, uncovered);
   // reorder point 2 × (2 + 3) = 10 > stock 2 → order 2 × (2 + 7 + 3) − 2 = 22
   assert.deepEqual([r!.flag, r!.bookStock, r!.reorderPoint, r!.orderQuantity, r!.kind], ['stockout_risk', 2, 10, 22, 'recommendation']);

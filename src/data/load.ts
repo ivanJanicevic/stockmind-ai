@@ -23,9 +23,11 @@ import {
   type Master,
   type MatchInput,
   type Material,
+  type PlanningParams,
   type Product,
   type Purchase,
   type Sale,
+  type Supplier,
 } from '../../packages/domain/src/index.js';
 
 // Works from src/data/ (tsx) and dist/src/data/ (compiled) alike.
@@ -123,6 +125,7 @@ export function loadProducts(): Product[] {
   const raw = JSON.parse(readText(FILES.products)) as { artikli: RawProduct[] };
   return raw.artikli.map((p) => ({
     code: p.sifra,
+    source: ref(FILES.products),
     name: p.naziv,
     price: new Decimal(p.prodajna_cena),
     vatRate: p.pdv_stopa,
@@ -140,9 +143,10 @@ interface RawRecipes {
 // their delivery-note name and consumed 1:1.
 export function loadRecipes(purchases: Purchase[]): { materials: Map<string, Material>; recipes: Map<number, Component[]> } {
   const raw = JSON.parse(readText(FILES.recipes)) as RawRecipes;
+  const source = ref(FILES.recipes);
   const materials = new Map<string, Material>();
   for (const [key, m] of Object.entries(raw.sirovine)) {
-    materials.set(key, { key, noteName: m.naziv_otpremnica, unit: m.jm_normativa, factor: m.faktor, supplierCodes: m.sifre_dobavljaca });
+    materials.set(key, { key, source, noteName: m.naziv_otpremnica, unit: m.jm_normativa, factor: m.faktor, supplierCodes: m.sifre_dobavljaca });
   }
 
   const recipes = new Map<number, Component[]>();
@@ -150,12 +154,12 @@ export function loadRecipes(purchases: Purchase[]): { materials: Map<string, Mat
     recipes.set(
       r.sifra_artikla,
       r.sastav.map((part) => {
-        if ('sirovina' in part) return { material: part.sirovina, qty: part.kolicina };
+        if ('sirovina' in part) return { material: part.sirovina, source, qty: part.kolicina };
         if (!materials.has(part.naziv_otpremnica)) {
           const codes = [...new Set(purchases.filter((p) => p.name === part.naziv_otpremnica).map((p) => p.supplierCode))];
-          materials.set(part.naziv_otpremnica, { key: part.naziv_otpremnica, noteName: part.naziv_otpremnica, unit: 'kom', factor: 1, supplierCodes: codes });
+          materials.set(part.naziv_otpremnica, { key: part.naziv_otpremnica, source, noteName: part.naziv_otpremnica, unit: 'kom', factor: 1, supplierCodes: codes });
         }
-        return { material: part.naziv_otpremnica, qty: part.kolicina };
+        return { material: part.naziv_otpremnica, source, qty: part.kolicina };
       })
     );
   }
@@ -164,7 +168,7 @@ export function loadRecipes(purchases: Purchase[]): { materials: Map<string, Mat
 
 // Optional synthetic planning parameters (lead times, safety stock). Absent
 // file → null, and replenishment reports what is missing instead.
-export function loadPlanningParams(): { synthetic: boolean; leadTimeDays: Record<string, number>; safetyStockDays: number; reviewPeriodDays: number } | null {
+export function loadPlanningParams(): PlanningParams | null {
   if (!existsSync(DATA_DIR + FILES.planning)) return null;
   const raw = JSON.parse(readText(FILES.planning)) as {
     sinteticki_podaci: boolean;
@@ -172,11 +176,14 @@ export function loadPlanningParams(): { synthetic: boolean; leadTimeDays: Record
     sigurnosna_zaliha_dana: number;
     period_pregleda_dana: number;
   };
+  const source = ref(FILES.planning);
   return {
     synthetic: raw.sinteticki_podaci,
     leadTimeDays: raw.rok_isporuke_dana,
+    leadTimeSources: Object.fromEntries(Object.keys(raw.rok_isporuke_dana).map((name) => [name, source])),
     safetyStockDays: raw.sigurnosna_zaliha_dana,
     reviewPeriodDays: raw.period_pregleda_dana,
+    source,
   };
 }
 
@@ -185,7 +192,12 @@ export function loadDataset(): Dataset {
   return { sales: loadSales(), purchases, costs: loadCosts(), products: loadProducts(), ...loadRecipes(purchases) };
 }
 
-export const loadMaster = (): Master => JSON.parse(readText(FILES.suppliers)) as Master;
+// The supplier master has no row numbers: every supplier and account cites the file.
+export function loadMaster(): Master {
+  const raw = JSON.parse(readText(FILES.suppliers)) as { platilac: Master['platilac']; dobavljaci: Omit<Supplier, 'source' | 'accountSource'>[] };
+  const source = ref(FILES.suppliers);
+  return { platilac: raw.platilac, dobavljaci: raw.dobavljaci.map((s) => ({ ...s, source, accountSource: source })) };
+}
 
 // Pairs faktura-NN-x.txt with otpremnica-NN-x.txt.
 export function loadCases(files: string[]): ApCase[] {
@@ -221,7 +233,9 @@ export function matchInputOf(c: ApCase, purchases: Purchase[], master: Master): 
     invoice: { doc: invoice, text: c.invoiceText, ref: textRef(c.invoiceRef), registerNo },
     receipt: { doc: c.note!, text: c.noteText, ref: textRef(`text/${c.noteFile}`) },
     priceLines: registerLines(purchases, registerNo),
+    registerRef: ref(FILES.purchases),
     supplier: findSupplier(master, invoice.supplierPib.value),
+    masterRef: ref(FILES.suppliers),
     payer: master.platilac,
   };
 }

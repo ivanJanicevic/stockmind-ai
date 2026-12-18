@@ -5,6 +5,9 @@
 import type { Decimal, Minor } from './money.js';
 import type { SourceRef } from './sources.js';
 
+// The fixture files and their row refs. Only code that reads data/ uses them
+// (src/data/load.ts, src/index.ts, scripts/seed-demo.ts, tests); domain code
+// cites each row's own `source` instead.
 export const FILES = {
   sales: 'promet_2026-11-26_do_2026-12-25.csv',
   purchases: 'nabavne_cene.csv',
@@ -78,6 +81,7 @@ export interface Cost {
 
 export interface Product {
   code: number;
+  source: SourceRef; // the catalogue row (artikli.json, later a product row)
   name: string;
   price: Decimal; // incl. VAT
   vatRate: number;
@@ -89,14 +93,17 @@ export interface Product {
 // bottled item sold 1:1. `factor` = recipe units per purchased unit.
 export interface Material {
   key: string;
+  source: SourceRef; // the material row (normativi.json, later an item row)
   noteName: string;
   unit: string;
   factor: number;
   supplierCodes: string[];
 }
 
+// One recipe line.
 export interface Component {
   material: string;
+  source: SourceRef; // the recipe row (normativi.json, later a recipe_line row)
   qty: number;
 }
 
