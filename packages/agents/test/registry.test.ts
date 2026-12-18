@@ -23,7 +23,7 @@ function strictProblems(schema: unknown, path = '$'): string[] {
   return problems;
 }
 
-test('the registry has every ported task under its own name, versioned', () => {
+test('the registry has every task under its own name, versioned', () => {
   assert.deepEqual(Object.keys(TASKS).sort(), [
     'analyst_margin',
     'analyst_sales',
@@ -32,6 +32,7 @@ test('the registry has every ported task under its own name, versioned', () => {
     'draft_claim',
     'extract_invoice',
     'extract_note',
+    'map_items',
     'planner',
   ]);
   for (const [key, task] of Object.entries(TASKS)) {

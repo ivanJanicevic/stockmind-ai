@@ -28,7 +28,7 @@ const isEmpty = (v: unknown) => v === null || v === undefined || (Array.isArray(
 // Tables seedTwoOrgs writes a row to for each organization: the checks below
 // must find B's rows there (as support) for "A sees none of them" to mean
 // anything.
-const SEEDED = ['organization', 'org_membership', 'company', 'company_bank_account', 'location', 'supplier', 'supplier_bank_account', 'item', 'document', 'receipt', 'receipt_line', 'ap_case'];
+const SEEDED = ['organization', 'org_membership', 'company', 'company_bank_account', 'location', 'supplier', 'supplier_bank_account', 'item', 'supplier_item', 'item_mapping_proposal', 'document', 'receipt', 'receipt_line', 'ap_case'];
 
 describe('tenant isolation', { skip: SKIP_WITHOUT_DB }, () => {
   let t!: TestDatabase;
