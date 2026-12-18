@@ -39,7 +39,7 @@ Last updated: 2026-12-18
 | [E03-T1](epics/E03-data-platform-pipeline.md) Schema v1 and migrations | implemented | `roadmap/E03-T1-schema` | `2745da3` | step 0 | Kysely migrations 0001–0009 (about 50 tables); docker compose with `postgres:17` and MinIO; `withTenant(db, orgId, fn)` / `withAdmin`; a jsonb codec for `Minor`, `Decimal` and `SourceRef`; importers and `db:seed:demo`; test template databases. Points to review: `org_membership` has row-level security, so E04 needs another path for the login lookup; the document invoice-number uniqueness is a partial index; the seed treats delivery notes as confirmed receipts and leaves out the corrected invoice 07; dependency versions are unverified. |
 | E03-T2 Tenant-isolation suite | implemented | `roadmap/E03-T2-isolation` | `cb40a2f` | T1 | Tests only: a meta test of the row-level-security policies, the registry run across tenants, direct SQL checks on every tenant table, composite foreign-key checks, pooled-connection reuse, and a source check of `tx.ts`. **Gaps found in T1:** `app_user` can be read and written by any tenant (no row-level security, full grants); links to users aren't limited to the org; any tenant can insert an `organization`; `org_membership` has row-level security, so E04's login lookup needs a security-definer function. |
 | E03-T3 Object storage | implemented | `roadmap/E03-T3-storage` | `a9f47d1` | T1 | `storeDocument` (also needs `companyId`), `openDocument` (returns null when hidden), `checkUpload` limits, the S3 client, and a MinIO init script with object lock and put/get-only access. Retention (OQ-32) and malware scanning (OQ-42) are not built. **Gaps:** a plain upload can add a new version that `openDocument` then serves (store the version id?); deduplication isn't a unique constraint (add `unique (org_id, company_id, sha256)`?). |
-| E03-T4 pg-boss pipeline | in progress | `roadmap/E03-T4-pipeline` | | T1 + T4a | |
+| E03-T4 pg-boss pipeline | implemented | `roadmap/E03-T4-pipeline` | `4bd2392` | T1 + T4a | In `apps/worker`: `installBoss` (run by `db:migrate`), `defineJob` (`send` enqueues inside the caller's transaction and rejects bigint payloads), `runJob` (claims the `processed_job` key first), `casTransition`, `callAgent` / `defineAgentJob` (the three-step pattern), and `admin.ts`. Tests cover kill and restart, duplicate agent calls and stale transitions. **Risks:** the pg-boss 12 API was read from its typings, not run; pg-boss maintenance under an app role with only DML grants is unproven; `ap_case.version` counts invoice versions, not updates. |
 | E03-T5 Repositories | implemented | `roadmap/E03-T5-repositories` | `f74d035` | T1 | `loadDataset`, `loadMatchInputs` and `loadPlanningParams`, with tests against the pinned figures and all 7 cases. **Gaps:** `Product`, `Material`, `Supplier` and `PlanningParams` have no `source`, and `matchInvoice` / `replenishment` still cite files (a domain follow-up like step 0); `item`, `supplier_item` and `recipe_line` have no ordinal column; `receipt_adjustment` and per-item planning rows aren't loaded. |
 | E03-T6 Audit log and events | implemented | `roadmap/E03-T6-audit` | `f5babc2` | T1 | `audit()`, `recordEvent()`, `diff()`, `auditTrail()` / `eventHistory()`, and an empty `actionEndpoints` registry. A job actor is stored as `job`; `company_id` stays null. |
 
@@ -68,8 +68,9 @@ Sizes as in the [README](README.md): S = 3 days, M = 10 days, L = 20 days, the t
 
 | Scope | Implemented (not yet merged) | Merged |
 |---|---|---|
-| Whole roadmap, by task count | ≈ 7% (6¼ of 90) | 0% |
-| Whole roadmap, by effort | ≈ 6% (≈ 46 of 770 days) | 0% |
-| Phase 0 (E01–E06, ≈ 232 days) | ≈ 20% | 0% |
+| Whole roadmap, by task count | ≈ 14% (12¼ of 90) | 0% |
+| Whole roadmap, by effort | ≈ 13% (≈ 102 of 770 days) | 0% |
+| Phase 0 (E01–E06, ≈ 232 days) | ≈ 44% | 0% |
 | E01 | ≈ 90% | 0% |
 | E02 | ≈ 20% | 0% |
+| E03 | ≈ 100% (all 6 tasks) | 0% |
