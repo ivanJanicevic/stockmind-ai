@@ -1,0 +1,388 @@
+// The case jobs of the AP pipeline (E10-T1): pair, match, decide. They port
+// the prototype's completePair / afterCase guards (src/index.ts) onto the
+// ap_case state machine: the case state and the jobs' keys replace the
+// in-memory answered / invoiceIn / noteIn flags.
+//
+//   extract_invoice ─► case.pair ─► case.match ─► case.decide
+//   receipt.confirmed ─┘    (input changed) ─┘   approval.recorded ─┘
+//
+// Every job locks what it changes, reads the database, writes its results and
+// sends the next job in one transaction (pg-boss is the outbox, plan D6).
+// Only case.decide, through the domain's decide(), moves a case into held,
+// needs_approval or ready. No case job calls an agent.
+
+import { createHash, randomUUID } from 'node:crypto';
+
+import { sql } from 'kysely';
+
+import { blockingFailures, decide, matchInvoice, type Check, type Decision } from '../../../../packages/domain/src/ap.js';
+import { CASE_TRANSITIONS, transition, type CaseEvent, type CaseFrom, type CaseState } from '../../../../packages/domain/src/caseState.js';
+import type { InvoiceDoc } from '../../../../packages/domain/src/documents.js';
+import { sumMinor } from '../../../../packages/domain/src/money.js';
+import { audit, recordEvent } from '../../../../packages/db/src/audit.js';
+import { sourceRefs, toJsonb } from '../../../../packages/db/src/codec.js';
+import { loadMatchInputs } from '../../../../packages/db/src/repositories/matchInputs.js';
+import type { Tx } from '../../../../packages/db/src/tx.js';
+import { casTransition } from '../casTransition.js';
+import { defineJob, type Retry } from '../defineJob.js';
+import { parseDecide, parseMatch, parsePair, type MatchPayload, type PairPayload } from './payloads.js';
+import { CODE_VERSION, currentPairer } from './seams.js';
+
+const RETRY: Retry = { limit: 5, backoff: { delaySeconds: 2, maxSeconds: 60 } };
+
+// States a changed input re-matches from (input_changed), plus matching itself
+// (a run in flight is superseded by a newer one). accepted_in_sef is not one:
+// TODO(E10 open row): a changed input on an accepted case should only warn.
+export const REMATCHABLE: CaseState[] = [
+  'matching',
+  ...(Object.keys(CASE_TRANSITIONS) as CaseFrom[]).filter((s): s is CaseState => s !== 'new' && CASE_TRANSITIONS[s].input_changed !== undefined),
+];
+
+export const newMatchRun = (orgId: string, caseId: string, version: number): MatchPayload => ({ orgId, caseId, version, runId: randomUUID() });
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const day = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
+
+function initialState(event: CaseEvent): CaseState {
+  const next = transition('new', event);
+  if (!next.ok) throw new Error(next.error);
+  return next.state;
+}
+
+const lockCase = (trx: Tx, caseId: string) => trx.selectFrom('ap_case').selectAll().where('id', '=', caseId).forUpdate().executeTakeFirst();
+
+// One pairing at a time per company, so an invoice and its receipt arriving
+// together can't both open a case.
+const lockPairing = (trx: Tx, companyId: string) => sql`select pg_advisory_xact_lock(hashtextextended(${`case.pair:${companyId}`}::text, 0))`.execute(trx);
+
+export const lastDecision = (trx: Tx, caseId: string, version: number) =>
+  trx
+    .selectFrom('decision_log')
+    .select(['decision', 'match_run_id', 'input_hash', 'policy_version', 'code_version'])
+    .where('case_id', '=', caseId)
+    .where('case_version', '=', version)
+    .orderBy('decided_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+
+async function invoiceReading(trx: Tx, extractionId: string): Promise<InvoiceDoc> {
+  const e = await trx.selectFrom('extraction').select(['payload_kind', 'payload']).where('id', '=', extractionId).executeTakeFirstOrThrow();
+  if (e.payload_kind !== 'invoice') throw new Error(`extraction ${extractionId} is not an invoice reading`);
+  return e.payload as InvoiceDoc;
+}
+
+// The ap_case columns an invoice reading fills. register_no keys the agreed
+// lines; a correction keeps the original's (linkCorrection).
+async function invoiceColumns(trx: Tx, companyId: string, documentId: string, extractionId: string, invoice: InvoiceDoc) {
+  const supplier = await trx
+    .selectFrom('supplier')
+    .select('id')
+    .where('company_id', '=', companyId)
+    .where('pib', '=', invoice.supplierPib.value.trim())
+    .orderBy('valid_from', 'desc')
+    .executeTakeFirst();
+  return {
+    supplier_id: supplier?.id ?? null,
+    invoice_document_id: documentId,
+    invoice_extraction_id: extractionId,
+    invoice_no: invoice.invoiceNumber.value,
+    amount: invoice.totalAmount.value,
+    issue_date: day(invoice.issueDate.value),
+    due_date: day(invoice.dueDate.value),
+  };
+}
+
+async function createCase(
+  trx: Tx,
+  scope: { orgId: string; companyId: string },
+  event: CaseEvent,
+  columns: { supplier_id?: string | null; invoice_document_id?: string; invoice_extraction_id?: string; invoice_no?: string; register_no?: string; amount?: InvoiceDoc['totalAmount']['value']; issue_date?: string | null; due_date?: string | null; receipt_id?: string; location_id?: string }
+): Promise<string> {
+  const state = initialState(event);
+  const { id } = await trx
+    .insertInto('ap_case')
+    .values({ org_id: scope.orgId, company_id: scope.companyId, match_type: 'three_way', state, ...columns })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await recordEvent(trx, 'case.created', { entity: 'ap_case', id }, { event, state });
+  return id;
+}
+
+// ── case.pair ──────────────────────────────────────────────────────────────
+
+export const pairCase = defineJob<PairPayload>({
+  name: 'case.pair',
+  parse: parsePair,
+  key: (p) => (p.side === 'invoice' ? `invoice:${p.documentId}:${p.extractionId ?? 'unread'}` : `receipt:${p.receiptId}`),
+  retry: RETRY,
+  expireInSeconds: 60,
+  deadLetter: 'case.pair.dead',
+  handler: (trx, p) => (p.side === 'invoice' ? pairInvoice(trx, p) : pairReceipt(trx, p)),
+});
+
+async function pairInvoice(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>): Promise<void> {
+  const doc = await trx.selectFrom('document').select(['id', 'company_id']).where('id', '=', p.documentId).executeTakeFirstOrThrow();
+  await lockPairing(trx, doc.company_id);
+  if (p.correctsCaseId) return linkCorrection(trx, p, p.correctsCaseId);
+  // One case per invoice document. TODO(E10-T6): a person's re-read replaces the reading of an existing case.
+  if (await trx.selectFrom('ap_case').select('id').where('invoice_document_id', '=', doc.id).executeTakeFirst()) return;
+  const scope = { orgId: p.orgId, companyId: doc.company_id };
+
+  if (p.extractionId === null) {
+    // The agent couldn't read it (terminal error, budget): fail closed.
+    // TODO(E10-T6): the bookkeeper enters the fields (fields_entered → matching).
+    await createCase(trx, scope, 'reading_failed', { invoice_document_id: doc.id });
+    return;
+  }
+
+  // A reading that failed verification still goes on: invoice_sources fails,
+  // so decide() holds it, and no claim is drafted (E10-T5).
+  const invoice = await invoiceReading(trx, p.extractionId);
+  const columns = await invoiceColumns(trx, doc.company_id, doc.id, p.extractionId, invoice);
+  const receiptId = await currentPairer().receiptForInvoice(trx, { companyId: doc.company_id, documentId: doc.id, supplierId: columns.supplier_id, invoice });
+  if (!receiptId) {
+    // TODO(E10-T3): a supplier marked two-way / recurring goes straight to matching (invoice_two_way).
+    await createCase(trx, scope, 'invoice_awaiting_receipt', { ...columns, register_no: columns.invoice_no });
+    return;
+  }
+
+  const receipt = await trx.selectFrom('receipt').select(['id', 'status', 'location_id']).where('id', '=', receiptId).executeTakeFirstOrThrow();
+  if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
+  const waiting = await trx.selectFrom('ap_case').select(['id', 'version']).where('receipt_id', '=', receipt.id).where('state', '=', 'awaiting_invoice').forUpdate().executeTakeFirst();
+  if (waiting) {
+    await trx.updateTable('ap_case').set({ ...columns, register_no: columns.invoice_no, location_id: receipt.location_id }).where('id', '=', waiting.id).execute();
+    const next = await casTransition(trx, waiting.id, 'awaiting_invoice', waiting.version, 'document_paired');
+    await matchCase.send(trx, newMatchRun(p.orgId, waiting.id, next.version));
+    return;
+  }
+  // TODO(E10-T2): a receipt already paired with another invoice (many invoices ↔ one receipt) goes to manual pairing.
+  const caseId = await createCase(trx, scope, 'invoice_paired', { ...columns, register_no: columns.invoice_no, receipt_id: receipt.id, location_id: receipt.location_id });
+  await matchCase.send(trx, newMatchRun(p.orgId, caseId, 1));
+}
+
+async function pairReceipt(trx: Tx, p: Extract<PairPayload, { side: 'receipt' }>): Promise<void> {
+  const receipt = await trx.selectFrom('receipt').select(['id', 'company_id', 'supplier_id', 'location_id', 'status']).where('id', '=', p.receiptId).executeTakeFirstOrThrow();
+  if (receipt.status !== 'confirmed') throw new Error(`case.pair: receipt ${receipt.id} is not confirmed`);
+  await lockPairing(trx, receipt.company_id);
+  if (await trx.selectFrom('ap_case').select('id').where('receipt_id', '=', receipt.id).executeTakeFirst()) return; // already paired
+
+  const caseId = await currentPairer().caseForReceipt(trx, { companyId: receipt.company_id, receiptId: receipt.id, supplierId: receipt.supplier_id });
+  const waiting = caseId
+    ? await trx.selectFrom('ap_case').select(['id', 'version']).where('id', '=', caseId).where('state', '=', 'awaiting_receipt').forUpdate().executeTakeFirst()
+    : undefined;
+  if (waiting) {
+    await trx.updateTable('ap_case').set({ receipt_id: receipt.id, location_id: receipt.location_id }).where('id', '=', waiting.id).execute();
+    const next = await casTransition(trx, waiting.id, 'awaiting_receipt', waiting.version, 'document_paired');
+    await matchCase.send(trx, newMatchRun(p.orgId, waiting.id, next.version));
+    return;
+  }
+  await createCase(trx, { orgId: p.orgId, companyId: receipt.company_id }, 'receipt_confirmed', {
+    supplier_id: receipt.supplier_id,
+    receipt_id: receipt.id,
+    location_id: receipt.location_id,
+  });
+}
+
+// A corrected invoice for a case rejected in SEF: the earlier version goes to
+// ap_case_revision, the case gets the new invoice and version + 1, and is
+// matched again against the same receipt (the delivery note is never
+// replaced) and the original's agreed lines (register_no is kept).
+async function linkCorrection(trx: Tx, p: Extract<PairPayload, { side: 'invoice' }>, caseId: string): Promise<void> {
+  const subject = { entity: 'ap_case', id: caseId };
+  const c = await lockCase(trx, caseId);
+  // TODO(E10): a corrected PDF on a held case outside SEF (the prototype's
+  // flow) has no row in the transition table yet; only rejected_in_sef links.
+  if (!c || c.state !== 'rejected_in_sef') {
+    await recordEvent(trx, 'correction.not_linked', subject, { documentId: p.documentId, reason: c ? `case is ${c.state}` : 'case not found' });
+    return;
+  }
+  if (p.extractionId === null) {
+    // A failed reading never aborts: the case stays rejected_in_sef with the earlier version.
+    // TODO(E10-T6): the bookkeeper enters the corrected invoice's fields.
+    await recordEvent(trx, 'correction.unread', subject, { documentId: p.documentId });
+    return;
+  }
+  const invoice = await invoiceReading(trx, p.extractionId);
+  const last = await lastDecision(trx, c.id, c.version);
+  const failed = last?.match_run_id
+    ? await trx
+        .selectFrom('check_result')
+        .select(['name', 'impact'])
+        .where('match_run_id', '=', last.match_run_id)
+        .where('ok', '=', false)
+        .where('blocking', '=', true)
+        .orderBy('created_at')
+        .orderBy('id')
+        .execute()
+    : [];
+  await trx
+    .insertInto('ap_case_revision')
+    .values({
+      org_id: p.orgId,
+      case_id: c.id,
+      version: c.version,
+      invoice_document_id: c.invoice_document_id,
+      invoice_extraction_id: c.invoice_extraction_id,
+      invoice_no: c.invoice_no,
+      decision: last?.decision ?? 'held',
+      problems: failed.map((f) => f.name),
+      at_stake: sumMinor(failed.map((f) => f.impact)),
+    })
+    .execute();
+  const next = await casTransition(trx, c.id, 'rejected_in_sef', c.version, 'correction_linked');
+  const { supplier_id: _sameSupplier, ...columns } = await invoiceColumns(trx, c.company_id, p.documentId, p.extractionId, invoice);
+  await trx
+    .updateTable('ap_case')
+    .set({ ...columns, corrects_invoice_no: c.corrects_invoice_no ?? c.invoice_no })
+    .where('id', '=', c.id)
+    .execute();
+  await matchCase.send(trx, newMatchRun(p.orgId, c.id, next.version));
+}
+
+// ── case.match ─────────────────────────────────────────────────────────────
+
+// Runs matchInvoice on the case's inputs and stores one check_result row per
+// check. Started by pairing (the case is matching) or by a changed input (the
+// case is decided: input_changed moves it back to matching first). The input
+// hash makes a duplicate event do nothing: same inputs, policy version and
+// code as the last decision, no new run.
+export const matchCase = defineJob<MatchPayload>({
+  name: 'case.match',
+  parse: parseMatch,
+  key: (p) => `${p.caseId}:${p.version}:${p.runId}`,
+  retry: RETRY,
+  expireInSeconds: 60,
+  deadLetter: 'case.match.dead',
+  handler: async (trx, p) => {
+    const c = await lockCase(trx, p.caseId);
+    if (!c || c.version !== p.version) return; // gone, or a newer invoice version has its own run
+    if (!REMATCHABLE.includes(c.state)) return; // paid, closed, in SEF, waiting … (see REMATCHABLE)
+    const input = await loadMatchInputs(trx, c.id);
+    if (!input) return;
+    const { policy_version: policyVersion } = await trx.selectFrom('company').select('policy_version').where('id', '=', c.company_id).executeTakeFirstOrThrow();
+    const inputHash = sha256(toJsonb(input));
+
+    if (c.state !== 'matching') {
+      const last = await lastDecision(trx, c.id, c.version);
+      if (last && last.input_hash === inputHash && last.policy_version === policyVersion && last.code_version === CODE_VERSION) return;
+      await casTransition(trx, c.id, c.state, c.version, 'input_changed');
+    }
+
+    const checks = matchInvoice(input);
+    await trx
+      .insertInto('check_result')
+      .values(
+        checks.map((x) => ({
+          org_id: p.orgId,
+          case_id: c.id,
+          case_version: c.version,
+          match_run_id: p.runId,
+          name: x.name,
+          ok: x.ok,
+          blocking: x.blocking,
+          detail: x.detail,
+          impact: x.impactRsd,
+          sources: toJsonb(x.sources),
+          policy_version: policyVersion,
+          // Not now(): runs of one case are serialised by the row lock, so
+          // clock time orders them (case.decide acts on the latest run only).
+          created_at: sql<Date>`clock_timestamp()`,
+        }))
+      )
+      .execute();
+    await recordEvent(trx, 'case.matched', { entity: 'ap_case', id: c.id }, { runId: p.runId, version: c.version, failed: blockingFailures({ checks }).map((x) => x.name) });
+    await decideCase.send(trx, { orgId: p.orgId, caseId: c.id, version: c.version, runId: p.runId, inputHash, approvalId: null });
+  },
+});
+
+// ── case.decide ────────────────────────────────────────────────────────────
+
+const DECIDE_EVENT: Record<Exclude<Decision, 'approved'>, CaseEvent> = {
+  held: 'decide_held',
+  needs_approval: 'decide_needs_approval',
+  ready: 'decide_ready',
+};
+
+function reasons(decision: Decision, checks: Check[], approvalId: string | null): string[] {
+  if (decision === 'held') return blockingFailures({ checks }).map((x) => `${x.name}: ${x.detail}`);
+  if (decision === 'needs_approval') return ['amount above the approval limit'];
+  if (decision === 'approved') return [`approval ${approvalId ?? ''}`.trim()];
+  return [];
+}
+
+// decide() on one match run, with the approvals recorded for this case
+// version and amount. From matching it always decides; from needs_approval
+// (approval.recorded) it can only grant the approval. A held case is never
+// released by an approval: decide() returns held whatever the approvals.
+export const decideCase = defineJob({
+  name: 'case.decide',
+  parse: parseDecide,
+  key: (p) => `${p.caseId}:${p.version}:${p.runId}:${p.approvalId ?? 'match'}`,
+  retry: RETRY,
+  expireInSeconds: 60,
+  deadLetter: 'case.decide.dead',
+  handler: async (trx, p) => {
+    const c = await lockCase(trx, p.caseId);
+    if (!c || c.version !== p.version) return;
+    const fromMatching = c.state === 'matching';
+    if (!fromMatching && !(c.state === 'needs_approval' && p.approvalId)) return; // already decided
+    const latest = await trx
+      .selectFrom('check_result')
+      .select('match_run_id')
+      .where('case_id', '=', c.id)
+      .where('case_version', '=', c.version)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (latest?.match_run_id !== p.runId) return; // a newer run decides
+    const input = await loadMatchInputs(trx, c.id);
+    if (!input) return;
+
+    const rows = await trx.selectFrom('check_result').selectAll().where('match_run_id', '=', p.runId).where('case_id', '=', c.id).orderBy('created_at').orderBy('id').execute();
+    const checks: Check[] = rows.map((r) => ({ name: r.name, ok: r.ok, blocking: r.blocking, detail: r.detail, impactRsd: r.impact, sources: sourceRefs(r.sources, `check_result ${r.id}`) }));
+    const approvals = await trx
+      .selectFrom('approval')
+      .select(['id', 'user_id'])
+      .where('case_id', '=', c.id)
+      .where('case_version', '=', c.version)
+      .where('decision', '=', 'approved')
+      .where('amount', '=', input.invoice.doc.totalAmount.value)
+      .orderBy('decided_at')
+      .orderBy('id')
+      .execute();
+    // Agent errors never reach matching (they go to needs_manual_reading), so errors is empty.
+    const decision = decide({ id: c.id, invoice: input.invoice.doc, note: input.receipt.doc, errors: [], checks }, input.policy, approvals.length ? [c.id] : []);
+    if (!fromMatching && decision !== 'approved') return; // this approval doesn't cover the version or amount
+
+    if (fromMatching) await casTransition(trx, c.id, 'matching', c.version, DECIDE_EVENT[decision === 'approved' ? 'needs_approval' : decision]);
+    if (decision === 'approved') await casTransition(trx, c.id, 'needs_approval', c.version, 'approval_granted');
+    const approval = decision === 'approved' ? approvals[0] : undefined;
+    const { policy_version: policyVersion } = await trx.selectFrom('company').select('policy_version').where('id', '=', c.company_id).executeTakeFirstOrThrow();
+    await trx
+      .insertInto('decision_log')
+      .values({
+        org_id: p.orgId,
+        case_id: c.id,
+        case_version: c.version,
+        match_run_id: p.runId,
+        decision,
+        reasons: reasons(decision, checks, approval?.id ?? null),
+        policy: toJsonb(input.policy),
+        policy_version: policyVersion,
+        input_hash: p.inputHash,
+        code_version: CODE_VERSION,
+        decided_by: approval?.user_id ?? null, // the approver when an approval released it; null: code decided
+        decided_at: sql<Date>`clock_timestamp()`,
+      })
+      .execute();
+    const state = decision === 'approved' ? 'approved' : decision;
+    await audit(trx, { actor: { system: 'case.decide' }, action: 'case.decide', entity: 'ap_case', id: c.id, before: { state: c.state }, after: { state, decision, runId: p.runId } });
+    await recordEvent(trx, 'case.decided', { entity: 'ap_case', id: c.id }, { decision, runId: p.runId, version: c.version });
+
+    // TODO(E10-T5): for held, case.draft_claim once per case version, only when
+    // our own reading verified (no failed *_sources check), like completePair.
+    // TODO(E12): for needs_approval, notify the approvers.
+  },
+});

@@ -49,14 +49,23 @@ export interface DemoTenant {
   orgId: string;
   companyId: string;
   locationId: string;
-  caseIds: Map<string, string>; // "04" → ap_case id
+  ownerId: string;
+  receiverId: string;
+  caseIds: Map<string, string>; // "04" → ap_case id (empty with readings: false)
+  documents: Map<string, { invoice: string; note: string }>; // "04" → the pair's document ids
+}
+
+export interface SeedOptions {
+  // false: only the documents and their text layers; no readings, receipts or
+  // cases (the AP pipeline makes them, apps/worker/test/pipeline.test.ts).
+  readings?: boolean;
 }
 
 // The organization and the users are created as support first (the app role
 // may not create either, migration 0010; signup is E04), the rest as the app
 // role. If the second step fails, the organization stays: recreate the
 // database to seed again.
-export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
+export async function seedDemo(db: Db, admin: Db, { readings = true }: SeedOptions = {}): Promise<DemoTenant> {
   const orgId = DEMO_ORG_ID;
   const { owner, receiver } = await withAdmin(admin, async (trx) => {
     if (await trx.selectFrom('organization').select('id').where('id', '=', DEMO_ORG_ID).executeTakeFirst()) {
@@ -107,6 +116,7 @@ export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
     await importOperatingCosts(trx, scope, await csv(FILES.costs, 'cost_export'), loadCosts());
 
     const caseIds = new Map<string, string>();
+    const documents = new Map<string, { invoice: string; note: string }>();
     for (const c of loadCases(readdirSync(DATA_DIR + 'text'))) {
       const invoice = idealInvoice(c.invoiceText);
       const note = idealNote(c.noteText);
@@ -126,13 +136,6 @@ export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
         receivedBy: owner,
       });
       await insertDocumentText(trx, orgId, invoiceDocumentId, 'pdf_text', c.invoiceText);
-      const invoiceExtractionId = await insertExtraction(trx, orgId, invoiceDocumentId, {
-        method: 'manual',
-        kind: 'invoice',
-        payload: invoice,
-        problems: verifyInvoice(invoice, c.invoiceText),
-        createdBy: owner,
-      });
 
       const noteDocumentId = await insertDocument(trx, scope, {
         kind: 'delivery_note',
@@ -145,6 +148,16 @@ export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
         receivedBy: receiver,
       });
       await insertDocumentText(trx, orgId, noteDocumentId, 'pdf_text', c.noteText);
+      documents.set(c.id, { invoice: invoiceDocumentId, note: noteDocumentId });
+      if (!readings) continue;
+
+      const invoiceExtractionId = await insertExtraction(trx, orgId, invoiceDocumentId, {
+        method: 'manual',
+        kind: 'invoice',
+        payload: invoice,
+        problems: verifyInvoice(invoice, c.invoiceText),
+        createdBy: owner,
+      });
       await insertExtraction(trx, orgId, noteDocumentId, { method: 'manual', kind: 'delivery_note', payload: note, problems: verifyNote(note, c.noteText), createdBy: receiver });
 
       // The receipt records what the note says arrived, confirmed by the receiver.
@@ -176,7 +189,7 @@ export async function seedDemo(db: Db, admin: Db): Promise<DemoTenant> {
       });
       caseIds.set(c.id, caseId);
     }
-    return { orgId, companyId, locationId, caseIds };
+    return { orgId, companyId, locationId, ownerId: owner, receiverId: receiver, caseIds, documents };
   });
 }
 

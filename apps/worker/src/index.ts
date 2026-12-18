@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import type { WorkOptions } from 'pg-boss';
 
 import { createDb, type Db } from '../../../packages/db/src/client.js';
+import { decideCase, matchCase, pairCase } from './ap/cases.js';
+import { extractInvoiceJob, extractNoteJob } from './ap/extract.js';
 import { getBoss, startBoss, stopBoss } from './boss.js';
 import type { AnyJob } from './defineJob.js';
 
-// Pipeline jobs are added by the epics that need them (E10 ports the
-// prototype's dispatch / completePair / maybeStartReviewer here).
-export const JOBS: readonly AnyJob[] = [];
+// Pipeline jobs, added by the epics that need them. AP (E10-T1): the two
+// reading jobs and the case jobs; their events are in ap/events.ts.
+export const JOBS: readonly AnyJob[] = [extractInvoiceJob, extractNoteJob, pairCase, matchCase, decideCase];
 
 // Cron placeholders, not scheduled yet: each is implemented in its own epic,
 // which defines its job and calls boss.schedule(name, cron) for it.
@@ -37,6 +39,9 @@ export async function startWorker(db: Db, jobs: readonly AnyJob[], options: Work
 
 async function main(): Promise<void> {
   const db = createDb();
+  // TODO(E02-T2): configurePipeline({ provider }) with the real AgentRuntime
+  // adapter. Until then every reading fails closed into needs_manual_reading,
+  // and TODO(E10-T2) nothing pairs on its own (ap/seams.ts).
   await startBoss();
   await startWorker(db, JOBS);
   const shutdown = async () => {
