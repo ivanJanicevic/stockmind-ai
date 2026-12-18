@@ -4,8 +4,9 @@
 
 import type { Purchase } from './dataset.js';
 import { verifyInvoice, verifyNote, type InvoiceDoc, type NoteDoc } from './documents.js';
-import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, toMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
+import { absMinor, documentTotal, formatMinor, formatSr, lineTotal, minor, sumMinor, VAT_ROUNDING_DEFAULT, withVat, ZERO, type Decimal, type Minor, type VatRounding } from './money.js';
 import { compact } from './parsing.js';
+import { withinTolerance, type PriceLine, type PriceTolerance } from './priceLists.js';
 import type { SourceRef } from './sources.js';
 import { normalizeAccount, validateAccount } from './validation.js';
 
@@ -83,6 +84,7 @@ export interface Policy {
   approvalLimitRsd: Minor; // above this an invoice needs a human approval
   shortExpiryDays: number; // expiry this close to delivery is a warning
   priceTolerancePara: Minor; // a unit-price difference is flagged when it rounds to at least this
+  priceTolerancePct?: number; // when set, the company's tolerance is this % of the agreed price instead of priceTolerancePara
   amountTolerancePara: Minor; // line and invoice total differences up to this are ignored
   vatRounding: VatRounding; // see money.ts (open question OQ-24)
 }
@@ -102,16 +104,19 @@ export interface MatchInput {
   invoice: { doc: InvoiceDoc; text: string; ref: SourceRef; registerNo: string };
   // Our confirmed receiving record; for now the delivery note as read.
   receipt: { doc: NoteDoc; text: string; ref: SourceRef };
-  // Agreed price lines for this invoice (for now its purchase register rows),
-  // and the register as a whole (cited for whether the invoice is in it).
-  priceLines: Purchase[];
+  // Agreed price lines for this invoice and where they come from: the
+  // supplier's price-list lines valid on the delivery date, or (no price list
+  // yet, the default) the invoice's purchase register rows. registerRef cites
+  // that table as a whole (for whether there are any lines).
+  priceLines: PriceLine[];
+  priceSource?: 'price_list' | 'purchase_register';
   registerRef: SourceRef;
   // Master record of the supplier with the invoice's PIB, if any, and the
   // supplier master as a whole (cited when the PIB isn't in it).
   supplier: Supplier | undefined;
   masterRef: SourceRef;
   payer: Master['platilac']; // the paying company; not used by any check yet
-  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'>;
+  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'priceTolerancePct' | 'amountTolerancePara' | 'vatRounding'>;
 }
 
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -119,7 +124,7 @@ const money = (n: Minor | Decimal) => (typeof n === 'bigint' ? formatMinor(n) : 
 
 export const findSupplier = (master: Master, pib: string) => master.dobavljaci.find((s) => s.pib === pib.trim());
 
-export function matchInvoice({ invoice, receipt, priceLines, registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
+export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purchase_register', registerRef, supplier, masterRef, policy }: MatchInput): Check[] {
   const inv = invoice.doc;
   const note = receipt.doc;
   const invSrc = invoice.ref;
@@ -128,6 +133,9 @@ export function matchInvoice({ invoice, receipt, priceLines, registerRef, suppli
   const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) =>
     checks.push({ name, ok, blocking, detail, impactRsd, sources });
   const vat = policy.vatRounding;
+  // A line's own tolerance wins over the company's.
+  const toleranceOf = (p: PriceLine): PriceTolerance =>
+    p.tolerance ?? (policy.priceTolerancePct !== undefined ? { pct: policy.priceTolerancePct } : { para: policy.priceTolerancePara });
 
   const invoiceProblems = verifyInvoice(inv, invoice.text);
   const noteProblems = verifyNote(note, receipt.text);
@@ -148,13 +156,18 @@ export function matchInvoice({ invoice, receipt, priceLines, registerRef, suppli
   // replaces; its own number may be new or the same.
   const registerNo = invoice.registerNo;
   const register = priceLines;
-  add('in_purchase_register', register.length > 0, register.length ? `${register.length} agreed lines for ${registerNo}` : `${registerNo} not in the purchase register`, [registerRef]);
+  const fromList = priceSource === 'price_list';
+  const agreedIn = fromList ? `the price list valid on ${note.deliveryDate.value}` : 'the purchase register';
+  const lineCount = register.length ? `${register.length} agreed lines for ${registerNo}${fromList ? ` in ${agreedIn}` : ''}` : fromList ? `${registerNo}: no line of ${agreedIn}` : `${registerNo} not in the purchase register`;
+  add('in_purchase_register', register.length > 0, lineCount, [registerRef]);
 
   // Dates are cross-checked, not just found somewhere in the document: the
   // delivery date must be the register's receipt date (it drives the expiry
-  // check) and the due date can't be before the issue date.
-  if (register[0]) {
-    add('delivery_date', note.deliveryDate.value === register[0].date, `delivery note dated ${note.deliveryDate.value}, received ${register[0].date} in the purchase register`, [noteSrc, register[0].source]);
+  // check; price lists have no receipt date) and the due date can't be before
+  // the issue date.
+  const received = register[0]?.date;
+  if (received !== undefined) {
+    add('delivery_date', note.deliveryDate.value === received, `delivery note dated ${note.deliveryDate.value}, received ${received} in the purchase register`, [noteSrc, register[0]!.source]);
   }
   add('due_date', inv.dueDate.value >= inv.issueDate.value, `issued ${inv.issueDate.value}, due ${inv.dueDate.value}`, [invSrc]);
 
@@ -177,8 +190,12 @@ export function matchInvoice({ invoice, receipt, priceLines, registerRef, suppli
     }
 
     if (!agreed) {
-      add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in the purchase register`, lineRef);
-    } else if (toMinor(agreed.price.minus(line.unitPrice).abs()) >= policy.priceTolerancePara) {
+      add(`no_agreed_price ${line.code}`, false, `${label}: no agreed price in ${agreedIn}`, lineRef);
+    } else if (withinTolerance(agreed.price, line.unitPrice, toleranceOf(agreed))) {
+      if (!agreed.price.eq(line.unitPrice)) {
+        add(`price ${line.code}`, true, `${label}: invoiced ${money(line.unitPrice)}, agreed ${money(agreed.price)} per ${line.unit} (excl. VAT), within tolerance`, lineRef, ZERO, false);
+      }
+    } else {
       add(
         `price ${line.code}`,
         false,
@@ -189,7 +206,7 @@ export function matchInvoice({ invoice, receipt, priceLines, registerRef, suppli
     }
 
     if (agreed && agreed.vatRate !== line.vatRate) {
-      add(`vat_rate ${line.code}`, false, `${label}: invoiced VAT ${line.vatRate}%, register ${agreed.vatRate}%`, lineRef);
+      add(`vat_rate ${line.code}`, false, `${label}: invoiced VAT ${line.vatRate}%, ${fromList ? 'price list' : 'register'} ${agreed.vatRate}%`, lineRef);
     }
 
     const expected = lineTotal(line, vat);

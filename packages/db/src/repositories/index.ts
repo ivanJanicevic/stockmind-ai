@@ -3,18 +3,22 @@
 // return nothing, writes must fail. Starts empty; each task that adds a
 // repository adds its entries here.
 
+import { Decimal } from '../../../domain/src/money.js';
 import { auditTrail, eventHistory } from '../audit.js';
+import { importPriceListsFromRegister } from '../import/priceLists.js';
 import type { Tx } from '../tx.js';
 import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
 import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
 import { loadPlanningParams } from './planning.js';
+import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
 
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
 export * from './planning.js';
+export * from './priceLists.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -53,4 +57,24 @@ export const repositories: RepositoryEntry[] = [
   { name: 'loadDataset', kind: 'read', run: (trx, t) => loadDataset(trx, t.companyId, t.locationId, '2026-01-01', '2026-12-31') },
   { name: 'loadMatchInputs', kind: 'read', run: (trx, t) => loadMatchInputs(trx, t.caseId) },
   { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
+  // priceLists.ts and import/priceLists.ts (E07-T3). The other org's
+  // supplier, price list or company isn't visible, so each write is rejected
+  // before it inserts anything.
+  { name: 'priceListLinesOn', kind: 'read', run: (trx, t) => priceListLinesOn(trx, t.supplierId, '2026-11-26') },
+  { name: 'agreedPrice', kind: 'read', run: (trx, t) => agreedPrice(trx, t.supplierId, 'ZP-ESP-1000', '2026-11-26') },
+  {
+    name: 'createPriceList',
+    kind: 'write',
+    run: (trx, t) => createPriceList(trx, { orgId: t.orgId, companyId: t.companyId }, { supplierId: t.supplierId, name: 'isolation', validFrom: '2026-11-01', lines: [] }, { userId: t.userId }),
+  },
+  {
+    name: 'changePrice',
+    kind: 'write',
+    run: (trx, t) => changePrice(trx, { supplierId: t.supplierId, supplierCode: 'ZP-ESP-1000', validFrom: '2026-11-26', unitPrice: new Decimal(1), vatRate: 20 }, { userId: t.userId }),
+  },
+  {
+    name: 'importPriceListsFromRegister',
+    kind: 'write',
+    run: (trx, t) => importPriceListsFromRegister(trx, { orgId: t.orgId, companyId: t.companyId }, { name: 'isolation', validFrom: '2026-11-01' }, { userId: t.userId }),
+  },
 ];

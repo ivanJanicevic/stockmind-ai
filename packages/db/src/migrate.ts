@@ -3,6 +3,8 @@
 //   tsx packages/db/src/migrate.ts up     apply every pending migration
 //   tsx packages/db/src/migrate.ts down   revert the last one
 // Production is forward-only; down is for dev and staging.
+// allowUnorderedMigrations: parallel branches add timestamp-named migrations
+// (migrations/index.ts), which may land in any order.
 
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,8 +14,6 @@ import { Migrator, type Kysely, type MigrationResultSet } from 'kysely';
 import { migrations } from '../migrations/index.js';
 import { adminUrl, createDb } from './client.js';
 
-// allowUnorderedMigrations: parallel branches add timestamp-named migrations
-// (migrations/index.ts), which may land after a later one was applied.
 export const migrator = (db: Kysely<any>) => new Migrator({ db, provider: { getMigrations: async () => migrations }, allowUnorderedMigrations: true });
 
 function report({ error, results }: MigrationResultSet): void {
