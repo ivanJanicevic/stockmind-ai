@@ -58,6 +58,33 @@ Last updated: 2026-12-18
 
 **E03 merge note:** T3, T5 and T6 all add to the list in `repositories/index.ts`, so expect small conflicts there. Merge order: T1 → T6 → T3 → T5 → T4 → T2.
 
+### Merged to main on 2026-12-18 (unverified)
+
+| Task | Status | Branch | Commit | Notes |
+|---|---|---|---|---|
+| Foundation: E10 transition rows and fixes | merged (unverified) | `roadmap/foundation-e10-rows-fixes` (PR #4) | `d954871` | A rejected approval → `held`; a correction can be linked from `held`; `accepted_in_sef` is not re-matched (warning event only). `check_result.ordinal`; `missingDocuments`; `promptHash` everywhere. |
+| [E07-T2](epics/E07-master-data-onboarding.md) Suppliers and account workflow | merged (unverified) | `roadmap/E07-T2-suppliers` (PR #5) | `663360c` | A new account is always pending, citing its invoice; only a person confirms (not the one who entered it, with a note); confirming re-matches. Not built: APR prefill (OQ-26), UBL accounts (OQ-09). |
+| [E10-T6](epics/E10-ap-pipeline.md) Manual reading | merged (unverified) | `roadmap/E10-T6-manual-reading` (PR #6) | `ac0708a` | `enterReading()` is verified against the text layer; user `SourceRef`s; `rereadCase`. New transition `needs_manual_reading → awaiting_receipt`. A manual reading of a document without a text layer is always held (policy call). |
+| [E07-T6](epics/E07-master-data-onboarding.md) Price-list extraction agent | merged (unverified) | `roadmap/E07-T6-price-list-extraction` | `ca38c64` | `extract_price_list@1` (text PDF); every quote a whole line, every value printed; a person confirms before a price list is created. Not built: scans, Excel, rebates. |
+| [E10-T2](epics/E10-ap-pipeline.md) Pairing by reference | merged (unverified) | `roadmap/E10-T2-pairing` | `3b6d97f` | A real `Pairer` (supplier PIB + note number); `ap_case_receipt` for several receipts; ambiguous pairs go to `awaiting_pairing`, and a person confirms. Not built: unpairing (needs a decision against invariant 4), several invoices for one receipt, UBL reference (OQ-09). |
+| [E10-T5](epics/E10-ap-pipeline.md) Claims and hold explanations | merged (unverified) | `roadmap/E10-T5-claims` | `d8eb2cf` | `explain_hold@1`; `case.draft_claim` (draft only, once per version, only if our reading verified). **The claim wording needs a pilot bookkeeper's review.** A draft can go stale within a version. |
+| [E10-T4](epics/E10-ap-pipeline.md) Decision policy | merged (unverified) | `roadmap/E10-T4-decision-policy` | `9232341` | A versioned per-company `Policy` (one `priceTolerance`, `approvalBelowLimit`, `approvers`, `blockingWarnings`); a policy change re-decides open cases; `decision_log.amount`; replay. |
+| [E10-T3](epics/E10-ap-pipeline.md) New checks | merged (unverified) | `roadmap/E10-T3-new-checks` | `afa181a` | `duplicate_invoice`, `duplicate_amount` (warning), `already_paid`, `bank_account_changed`, `recurring_amount` (two-way), `price_tolerance`, missing-documents report. Not built: OQ-24, OQ-25, storno (E08-T4), `no_match_manual`. |
+| [E13-T1](epics/E13-payments-accounting-export.md) Payment batches | merged (unverified) | `roadmap/E13-T1-payment-batches` | `8825fad` | draft → exported → paid / cancelled, all by a person; `decide()` re-run on add and export; confirmed accounts only; one open order per case. Not built: E13-T2, T3, T4, T6. |
+
+**Known follow-ups after these merges:**
+- the prompt hashes for `map_items@1`, `extract_price_list@1` and `explain_hold@1` are `UNPINNED`; one test run prints them;
+- `batches.ts` (E13-T1) and `replayDecisions` (E10-T4) call `decide()` without E10-T3's two-way `matchType`, so a two-way case can't be batched or replayed correctly yet;
+- `rereadCase` (E10-T6) is not two-way aware;
+- every database match now also runs the history checks, so the worker tests that count `check_result` rows may need adjusting;
+- the dashboard has no label for `price_tolerance`;
+- `items.test.ts` inserts a `succeeded` `agent_call` without a stored output, which the E02-T4 constraint forbids.
+
+**Decisions still open:**
+- unpairing (E10-T2);
+- whether a manual reading with only user sources counts as verified (E10-T6);
+- whether `accepted_in_sef` cases belong in batches (E13 says ready / approved only).
+
 ## Decisions taken
 
 | Date | Decision |
@@ -68,6 +95,8 @@ Last updated: 2026-12-18
 | 2026-12-18 | [ADR 002](decisions/002-pg-boss.md) accepted (pg-boss). |
 | 2026-12-18 | [ADR 007](decisions/007-migrations.md) accepted (Kysely with its Migrator). |
 | 2026-12-18 | E03 decisions D1–D10 accepted as recommended ([plan](plans/E03-plan.md)). |
+| 2026-12-18 | E10 rows decided prototype-like: a rejected approval → `held`; a correction can be linked from `held`; `accepted_in_sef` is not re-matched. |
+| 2026-12-18 | Work is merged straight to `main` without review, at the user's request. |
 | 2026-12-18 | The three open E10 transitions, prototype-like: a rejected approval moves `needs_approval` → `held`; a corrected invoice can be linked from `held` as well as `rejected_in_sef` (`matching`, version + 1); an `accepted_in_sef` case is not re-matched on changed inputs, only a warning event is recorded. ([E10](epics/E10-ap-pipeline.md)) |
 
 ## Next up
@@ -82,11 +111,12 @@ Sizes as in the [README](README.md): S = 3 days, M = 10 days, L = 20 days, the t
 
 | Scope | Implemented (not yet merged) | Merged (unverified) |
 |---|---|---|
-| Whole roadmap, by task count | 0% | ≈ 18% (16¼ of 90) |
-| Whole roadmap, by effort | 0% | ≈ 19% (≈ 145 of 770 days) |
+| Whole roadmap, by task count | 0% | ≈ 27% (24¼ of 90) |
+| Whole roadmap, by effort | 0% | ≈ 27% (≈ 211 of 770 days) |
 | Phase 0 (E01–E06, ≈ 232 days) | 0% | ≈ 44% |
 | E01 | 0% | ≈ 90% |
 | E03 | 0% | ≈ 100% (all 6 tasks) |
 | E02 | 0% | ≈ 30% (T1, T4) |
-| E07 | 0% | ≈ 33% (T3, T4) |
-| E10 | 0% | ≈ 35% (T1) |
+| E07 | 0% | ≈ 67% (T2, T3, T4, T6) |
+| E10 | 0% | 100% (T1–T6) |
+| E13 | 0% | ≈ 15% (T1) |
