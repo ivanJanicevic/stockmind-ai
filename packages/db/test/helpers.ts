@@ -9,6 +9,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { sql } from 'kysely';
 import pg from 'pg';
 
 import { Decimal } from '../../domain/src/money.js';
@@ -31,7 +32,7 @@ const TEMPLATE = `stockmind_tpl_${createHash('sha256')
   .slice(0, 16)}`;
 const LOCK = 70_301; // advisory lock serialising template work across test processes
 
-const urlFor = (base: string, database: string) => {
+export const urlFor = (base: string, database: string) => {
   const url = new URL(base);
   url.pathname = `/${database}`;
   return url.toString();
@@ -161,4 +162,28 @@ async function seedOrg(db: Db, label: string): Promise<OrgFixture> {
       .executeTakeFirstOrThrow();
     return { orgId, userId, companyId, companyBankAccountId, locationId, supplierId, supplierBankAccountId, itemId, documentId, receiptId, receiptLineId, caseId };
   });
+}
+
+export interface TenantTable {
+  schema: string;
+  table: string;
+  column: 'org_id' | 'id'; // the column the tenant policy filters on
+}
+
+// Every table (and partition) the tenant policy must cover, read from the
+// catalog rather than listed by hand, so a table added on any branch is
+// included: each table with an org_id column, plus organization (filtered on
+// its id).
+export async function tenantTables(db: Db): Promise<TenantTable[]> {
+  const { rows } = await sql<TenantTable>`
+    select n.nspname as schema, c.relname as table,
+      case when n.nspname = 'public' and c.relname = 'organization' then 'id' else 'org_id' end as column
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where c.relkind in ('r', 'p')
+      and n.nspname not in ('pg_catalog', 'information_schema') and left(n.nspname, 3) <> 'pg_'
+      and (exists (select from pg_attribute a where a.attrelid = c.oid and a.attname = 'org_id' and a.attnum > 0 and not a.attisdropped)
+        or (n.nspname = 'public' and c.relname = 'organization'))
+    order by 1, 2`.execute(db);
+  return rows;
 }
