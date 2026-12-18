@@ -5,6 +5,7 @@
 
 import { auditTrail, eventHistory } from '../audit.js';
 import type { Tx } from '../tx.js';
+import { documentRepositories } from './documents.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -36,4 +37,5 @@ export const repositories: RepositoryEntry[] = [
   // the transaction's tenant), so they have no cross-tenant write to test.
   { name: 'auditTrail', kind: 'read', run: (trx, t) => auditTrail(trx, { entity: 'ap_case', id: t.caseId }) },
   { name: 'eventHistory', kind: 'read', run: (trx, t) => eventHistory(trx, { entity: 'ap_case', id: t.caseId }) },
+  ...documentRepositories,
 ];
