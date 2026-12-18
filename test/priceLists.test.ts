@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
 import { loadCases, loadMaster, loadPurchases, matchInputOf } from '../src/data/load.js';
-import { blockingFailures, MATCH_DEFAULTS, matchInvoice, type MatchInput, type Policy } from '../packages/domain/src/ap.js';
+import { blockingFailures, DEFAULT_POLICY, matchInvoice, type MatchInput, type Policy } from '../packages/domain/src/ap.js';
 import { Decimal, minor, toMinor, toRsdNumber } from '../packages/domain/src/money.js';
 import { priceLinesOn, validOn, withinTolerance, type PriceListLine } from '../packages/domain/src/priceLists.js';
 import { idealInvoice, idealNote } from './ideal.js';
 
-const POLICY: Policy = { approvalLimitRsd: toMinor(50_000), ...MATCH_DEFAULTS };
+const POLICY: Policy = { ...DEFAULT_POLICY, approvalLimitRsd: toMinor(50_000) };
 const row = (id: string) => ({ locator: { kind: 'row' as const, table: 'price_list_line', id, version: 1 } });
 const line = (id: string, validFrom: string, validTo: string | null, price: number, vatRate = 20): PriceListLine => ({
   supplierCode: 'OPT-CC-025',
@@ -107,7 +107,7 @@ test('within tolerance the price check passes and shows the difference; a line o
   assert.match(info.detail, /agreed 72,00 .*within tolerance/);
 
   // a company-wide percentage, overridden by a strict line
-  const company = { ...input, policy: { ...POLICY, priceTolerancePct: 50 } };
+  const company = { ...input, policy: { ...POLICY, priceTolerance: { pct: 50 } } };
   assert.deepEqual(failed(company), []);
   const strict = { ...company, priceLines: input.priceLines.map((p) => (p.supplierCode === 'OPT-CC-025' ? { ...p, tolerance: { para: minor(1n) } } : p)) };
   assert.deepEqual(failed(strict), [['price OPT-CC-025', 806.4]]);

@@ -78,22 +78,51 @@ export interface Master {
   dobavljaci: Supplier[];
 }
 
-// Match tolerances, the VAT rounding rule and the short-expiry window, plus
-// the agent's approval limit. Amounts and tolerances are in para.
+// A company's decision policy (E10-T4), stored in company.approval_policy and
+// versioned by company.policy_version; every decision_log row keeps the policy
+// it used. Amounts are in para. A policy can only add strictness: it can make
+// a warning blocking but never a blocking check a warning, and no field lets
+// an approval release a held invoice. Read and validated by parsePolicy
+// (policy.ts).
 export interface Policy {
-  approvalLimitRsd: Minor; // above this an invoice needs a human approval
-  shortExpiryDays: number; // expiry this close to delivery is a warning
-  priceTolerancePara: Minor; // a unit-price difference is flagged when it rounds to at least this
-  priceTolerancePct?: number; // when set, the company's tolerance is this % of the agreed price instead of priceTolerancePara
+  // Approval (decide).
+  approvalLimitRsd: Minor; // above this an invoice needs a person's approval
+  approvalBelowLimit: boolean; // true: every invoice that passes its checks needs approval, whatever its amount
+  approvers: string[]; // app_user ids whose approval counts; [] = any approver of the organization
+  // Match (matchInvoice).
+  shortExpiryDays: number; // expiry this many days after delivery or fewer is the short_expiry warning
+  // How far an invoiced unit price may be from the agreed one, one of:
+  //   { para: n }  absolute: a difference that rounds to n para or more fails
+  //                ({ para: 1 } = any difference of 0,01 RSD or more fails);
+  //   { pct: p }   relative: a difference up to p % of the agreed price passes.
+  // A price-list line's own tolerance wins over this one (priceLists.ts).
+  priceTolerance: PriceTolerance;
   amountTolerancePara: Minor; // line and invoice total differences up to this are ignored
-  vatRounding: VatRounding; // see money.ts (open question OQ-24)
+  vatRounding: VatRounding; // see money.ts; per line or per document is open question OQ-24 (default per line, half-up)
+  blockingWarnings: WarningCheck[]; // warnings this company treats as blocking, e.g. ['short_expiry']
 }
 
-export const MATCH_DEFAULTS: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'amountTolerancePara' | 'vatRounding'> = {
+// The checks matchInvoice reports as warnings (blocking: false) when they
+// fail; a policy may upgrade them to blocking.
+export const WARNING_CHECKS = ['short_expiry', 'not_invoiced'] as const;
+export type WarningCheck = (typeof WARNING_CHECKS)[number];
+
+export const MATCH_DEFAULTS: Pick<Policy, 'shortExpiryDays' | 'priceTolerance' | 'amountTolerancePara' | 'vatRounding' | 'blockingWarnings'> = {
   shortExpiryDays: 7,
-  priceTolerancePara: minor(1n),
+  priceTolerance: { para: minor(1n) },
   amountTolerancePara: minor(1n),
   vatRounding: VAT_ROUNDING_DEFAULT,
+  blockingWarnings: [],
+};
+
+// The prototype's behaviour: approval above 50.000,00 RSD (its
+// DEFAULT_APPROVAL_LIMIT_RSD), by any approver. A company with no stored
+// policy (approval_policy null) decides with this one.
+export const DEFAULT_POLICY: Policy = {
+  approvalLimitRsd: minor(5_000_000n),
+  approvalBelowLimit: false,
+  approvers: [],
+  ...MATCH_DEFAULTS,
 };
 
 // The pure inputs of the three-way match.
@@ -116,7 +145,7 @@ export interface MatchInput {
   supplier: Supplier | undefined;
   masterRef: SourceRef;
   payer: Master['platilac']; // the paying company; not used by any check yet
-  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerancePara' | 'priceTolerancePct' | 'amountTolerancePara' | 'vatRounding'>;
+  policy: Pick<Policy, 'shortExpiryDays' | 'priceTolerance' | 'amountTolerancePara' | 'vatRounding' | 'blockingWarnings'>;
 }
 
 const daysFrom = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -130,12 +159,14 @@ export function matchInvoice({ invoice, receipt, priceLines, priceSource = 'purc
   const invSrc = invoice.ref;
   const noteSrc = receipt.ref;
   const checks: Check[] = [];
+  // A warning the policy upgrades (blockingWarnings) is added as blocking;
+  // nothing turns a blocking check into a warning.
+  const upgraded = (name: string) => (policy.blockingWarnings as readonly string[]).includes(name.split(' ')[0]!);
   const add = (name: string, ok: boolean, detail: string, sources: SourceRef[], impactRsd: Minor = ZERO, blocking = true) =>
-    checks.push({ name, ok, blocking, detail, impactRsd, sources });
+    checks.push({ name, ok, blocking: blocking || upgraded(name), detail, impactRsd, sources });
   const vat = policy.vatRounding;
   // A line's own tolerance wins over the company's.
-  const toleranceOf = (p: PriceLine): PriceTolerance =>
-    p.tolerance ?? (policy.priceTolerancePct !== undefined ? { pct: policy.priceTolerancePct } : { para: policy.priceTolerancePara });
+  const toleranceOf = (p: PriceLine): PriceTolerance => p.tolerance ?? policy.priceTolerance;
 
   const invoiceProblems = verifyInvoice(inv, invoice.text);
   const noteProblems = verifyNote(note, receipt.text);
@@ -242,15 +273,23 @@ export const registerLines = (purchases: Purchase[], invoiceNo: string) => purch
 
 export const blockingFailures = (c: Pick<ApCase, 'checks'>) => c.checks.filter((x) => !x.ok && x.blocking);
 
-// An approval names an invoice number (upper case) or a case id. It only
-// releases invoices above the agent's limit; it never overrides a failed
-// check or an agent error.
-export function decide(c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'>, policy: Pick<Policy, 'approvalLimitRsd'>, approvals: readonly string[] = []): Decision {
-  if (!c.invoice || !c.note || c.errors.length > 0 || blockingFailures(c).length > 0) return 'held';
-  if (c.invoice.totalAmount.value > policy.approvalLimitRsd) {
-    return approvals.includes(c.invoice.invoiceNumber.value.toUpperCase()) || approvals.includes(c.id) ? 'approved' : 'needs_approval';
-  }
+// The payment decision on a finished match (E10-T4): held on any failed
+// blocking check, or with no amount to pay (a reading is missing); otherwise
+// needs_approval when the policy asks for one (amount above the limit, or
+// approvalBelowLimit), approved when a counting approval exists, else ready.
+// `approved` is never looked at for a held case.
+export function decideOn(checks: readonly Check[], amountRsd: Minor | null, policy: Pick<Policy, 'approvalLimitRsd' | 'approvalBelowLimit'>, approved: boolean): Decision {
+  if (amountRsd === null || checks.some((x) => !x.ok && x.blocking)) return 'held';
+  if (policy.approvalBelowLimit || amountRsd > policy.approvalLimitRsd) return approved ? 'approved' : 'needs_approval';
   return 'ready';
+}
+
+// An approval names an invoice number (upper case) or a case id. It only
+// releases invoices the policy sends to approval; it never overrides a failed
+// check or an agent error.
+export function decide(c: Pick<ApCase, 'id' | 'invoice' | 'note' | 'errors' | 'checks'>, policy: Pick<Policy, 'approvalLimitRsd' | 'approvalBelowLimit'>, approvals: readonly string[] = []): Decision {
+  if (!c.invoice || !c.note || c.errors.length > 0) return 'held';
+  return decideOn(c.checks, c.invoice.totalAmount.value, policy, approvals.includes(c.invoice.invoiceNumber.value.toUpperCase()) || approvals.includes(c.id));
 }
 
 export interface MissingDocument {

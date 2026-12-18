@@ -17,7 +17,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FILES, MATCH_DEFAULTS, ref, toMinor, verifyInvoice, verifyNote, type Policy } from '../packages/domain/src/index.js';
+import { DEFAULT_POLICY, FILES, ref, verifyInvoice, verifyNote, type Policy } from '../packages/domain/src/index.js';
 import { adminUrl, createDb, type Db } from '../packages/db/src/client.js';
 import {
   confirmReceipt,
@@ -41,7 +41,7 @@ import { idealInvoice, idealNote } from '../test/ideal.js';
 
 export const DEMO_ORG_ID = '00000000-0000-4000-8000-00000000d001';
 const VALID_FROM = '2026-10-01'; // the first month in troskovi.csv
-const POLICY: Policy = { approvalLimitRsd: toMinor(50_000), ...MATCH_DEFAULTS }; // DEFAULT_APPROVAL_LIMIT_RSD
+const POLICY: Policy = DEFAULT_POLICY; // approval above 50.000,00 RSD (DEFAULT_APPROVAL_LIMIT_RSD)
 
 const bytes = (file: string) => readFileSync(DATA_DIR + file);
 

@@ -8,7 +8,7 @@ import { readdirSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 
 import { periodResult, priceChanges, stockCheck, unitMargins, weeklyTrend } from '../../domain/src/analytics.js';
-import { blockingFailures, findSupplier, MATCH_DEFAULTS, matchInvoice, registerLines, type Check, type Policy, type Supplier } from '../../domain/src/ap.js';
+import { blockingFailures, findSupplier, DEFAULT_POLICY, matchInvoice, registerLines, type Check, type Policy, type Supplier } from '../../domain/src/ap.js';
 import { textRef, type Dataset } from '../../domain/src/dataset.js';
 import { toMinor, toRsdNumber } from '../../domain/src/money.js';
 import { buildLots, lotRisk, periodComparison, productProfit, promotionCandidates, replenishment, salesByPeriod, type NoteLot } from '../../domain/src/planning.js';
@@ -30,7 +30,7 @@ import { createTestDatabase, SKIP_WITHOUT_DB, type TestDatabase } from './helper
 
 const FROM = '2026-11-26';
 const TO = '2026-12-25';
-const POLICY: Policy = { approvalLimitRsd: toMinor(50_000), ...MATCH_DEFAULTS };
+const POLICY: Policy = { ...DEFAULT_POLICY, approvalLimitRsd: toMinor(50_000) };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // The figures of a row without its sources (file refs vs database refs) or

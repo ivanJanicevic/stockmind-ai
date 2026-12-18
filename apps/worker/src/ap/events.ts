@@ -55,6 +55,25 @@ async function rematchSupplier(trx: Tx, orgId: string, supplierId: string, type:
   return ids;
 }
 
+// The company's decision policy changed (updateCompanyPolicy, in this
+// transaction): its open cases are matched and decided again under the new
+// policy version, so a lower approval limit or a warning made blocking
+// applies to invoices not yet accepted or paid. Returns the job ids. A case
+// whose decision the new version doesn't change gets the same decision again,
+// logged with the new version. Like a changed input, an accepted_in_sef case
+// is not re-matched and only gets a warning event; in_payment_batch, paid and
+// closed cases are left alone.
+export async function policyChanged(trx: Tx, { orgId, companyId, policyVersion }: Org & { companyId: string; policyVersion: number }): Promise<string[]> {
+  const type = 'policy.changed';
+  await recordEvent(trx, type, { entity: 'company', id: companyId }, { policyVersion });
+  const accepted = await trx.selectFrom('ap_case').select('id').where('company_id', '=', companyId).where('state', '=', 'accepted_in_sef').orderBy('id').execute();
+  for (const c of accepted) await recordEvent(trx, 'case.input_changed_after_acceptance', { entity: 'ap_case', id: c.id }, { cause: type, policyVersion });
+  const cases = await trx.selectFrom('ap_case').select(['id', 'version']).where('company_id', '=', companyId).where('state', 'in', REMATCHABLE).orderBy('id').execute();
+  const ids: string[] = [];
+  for (const c of cases) ids.push(await matchCase.send(trx, newMatchRun(orgId, c.id, c.version)));
+  return ids;
+}
+
 // A bookkeeper linked a corrected invoice / credit note to a held case or one
 // rejected in SEF. Its reading then replaces the case's invoice (version + 1,
 // case.pair).

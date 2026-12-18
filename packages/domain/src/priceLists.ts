@@ -7,9 +7,9 @@ import { toMinor, type Decimal, type Minor } from './money.js';
 import type { SourceRef } from './sources.js';
 
 // How far an invoiced unit price may be from the agreed one: an absolute
-// amount (a difference is flagged when it rounds to at least `para`, as
-// Policy.priceTolerancePara) or a percentage of the agreed price (a
-// difference up to `pct` % passes).
+// amount (a difference is flagged when it rounds to at least `para`) or a
+// percentage of the agreed price (a difference up to `pct` % passes). The
+// same shape as the company's Policy.priceTolerance.
 export type PriceTolerance = { para: Minor } | { pct: number };
 
 // One agreed price as the match uses it.
