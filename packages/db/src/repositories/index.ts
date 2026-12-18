@@ -4,6 +4,13 @@
 // repository adds its entries here.
 
 import type { Tx } from '../tx.js';
+import { loadDataset } from './dataset.js';
+import { loadMatchInputs } from './matchInputs.js';
+import { loadPlanningParams } from './planning.js';
+
+export * from './dataset.js';
+export * from './matchInputs.js';
+export * from './planning.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -30,4 +37,8 @@ export interface RepositoryEntry {
   run: (trx: Tx, target: OrgFixture) => Promise<unknown>;
 }
 
-export const repositories: RepositoryEntry[] = [];
+export const repositories: RepositoryEntry[] = [
+  { name: 'loadDataset', kind: 'read', run: (trx, t) => loadDataset(trx, t.companyId, t.locationId, '2026-01-01', '2026-12-31') },
+  { name: 'loadMatchInputs', kind: 'read', run: (trx, t) => loadMatchInputs(trx, t.caseId) },
+  { name: 'loadPlanningParams', kind: 'read', run: (trx, t) => loadPlanningParams(trx, t.companyId) },
+];
