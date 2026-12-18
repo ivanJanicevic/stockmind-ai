@@ -6,4 +6,5 @@ export * from './ap.js';
 export * from './catalog.js';
 export * from './documents.js';
 export * from './master.js';
+export * from './priceLists.js';
 export * from './registers.js';

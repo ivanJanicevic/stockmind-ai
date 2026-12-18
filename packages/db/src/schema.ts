@@ -271,11 +271,14 @@ export interface PriceListLineTable extends Versioned {
   id: Id;
   org_id: string;
   price_list_id: string;
-  supplier_item_id: string;
+  supplier_code: string; // as on the price list and the invoice (20261218_e07t3)
+  supplier_item_id: string | null; // the item mapping, when there is one (E07-T4)
   unit_price: Numeric; // excl. VAT
   vat_rate: Numeric;
   currency: Defaulted<'RSD'>;
   source: JsonOrNull<SourceRef>;
+  tolerance_para: MoneyOrNull; // overrides the company's price tolerance (20261218_e07t3)
+  tolerance_pct: NumericOrNull; // the same as % of unit_price; at most one of the two
   created_at: CreatedAt;
 }
 

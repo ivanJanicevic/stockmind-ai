@@ -7,8 +7,12 @@
 //              with the delivery note's text and the note extraction's header
 //              quotes (and PIB), so verifyNote still checks every value
 //              against the printed note. The note is never replaced;
-//   priceLines purchase_register_line rows with invoice_no = registerNo;
-//              registerRef cites the purchase_register_line table;
+//   priceLines when the invoice's supplier has a price list (E07-T3): its
+//              price_list_line rows in force on the delivery date, one per
+//              supplier code (priceLinesOn), citing the row and version;
+//              registerRef cites the price_list_line table. Otherwise the
+//              fallback: purchase_register_line rows with invoice_no =
+//              registerNo; registerRef cites the purchase_register_line table;
 //   supplier   the supplier with the invoice's PIB and its confirmed account,
 //              both valid on the delivery date ('' when there is no such
 //              account, so the bank_account check holds the invoice), citing
@@ -23,12 +27,14 @@ import { sql } from 'kysely';
 import type { MatchInput, Policy, Supplier } from '../../../domain/src/ap.js';
 import type { InvoiceDoc, NoteDoc, NoteLine } from '../../../domain/src/documents.js';
 import { compact } from '../../../domain/src/parsing.js';
+import { priceLinesOn } from '../../../domain/src/priceLists.js';
 import type { SourceRef } from '../../../domain/src/sources.js';
 
 import { sourceRef } from '../codec.js';
 import type { ExtractionKind, TextLayer } from '../schema.js';
 import type { Tx } from '../tx.js';
 import { purchaseOf } from './dataset.js';
+import { priceListLinesOn } from './priceLists.js';
 
 export type LoadedMatchInput = MatchInput & { policy: Policy };
 
@@ -77,17 +83,21 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
   };
 
   const registerNo = c.register_no ?? invoiceDoc.invoiceNumber.value;
-  const priceLines = (
-    await trx
-      .selectFrom('purchase_register_line')
-      .selectAll()
-      .where('company_id', '=', c.company_id)
-      .where(sql<string>`upper(regexp_replace(invoice_no, '[[:space:]]+', '', 'g'))`, '=', compact(registerNo))
-      .orderBy('source_line')
-      .execute()
-  ).map(purchaseOf);
-
   const day = receipt.delivery_date;
+  const supplier = await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day);
+  const listed = supplier ? await priceListLinesOn(trx, supplier.id, day) : null;
+  const priceLines = listed
+    ? priceLinesOn(listed, day)
+    : (
+        await trx
+          .selectFrom('purchase_register_line')
+          .selectAll()
+          .where('company_id', '=', c.company_id)
+          .where(sql<string>`upper(regexp_replace(invoice_no, '[[:space:]]+', '', 'g'))`, '=', compact(registerNo))
+          .orderBy('source_line')
+          .execute()
+      ).map(purchaseOf);
+
   const company = await trx.selectFrom('company').select(['name', 'pib', 'approval_policy']).where('id', '=', c.company_id).executeTakeFirstOrThrow();
   const payerAccount = await trx
     .selectFrom('company_bank_account')
@@ -103,8 +113,9 @@ export async function loadMatchInputs(trx: Tx, caseId: string): Promise<LoadedMa
     invoice: { doc: invoiceDoc, text: await documentText(trx, c.invoice_document_id), ref: await documentRef(trx, c.invoice_document_id), registerNo },
     receipt: { doc: note, text: await documentText(trx, receipt.delivery_note_document_id), ref: await documentRef(trx, receipt.delivery_note_document_id) },
     priceLines,
-    registerRef: { locator: { kind: 'row', table: 'purchase_register_line', id: '' } },
-    supplier: await supplierOn(trx, c.company_id, invoiceDoc.supplierPib.value.trim(), day),
+    priceSource: listed ? 'price_list' : 'purchase_register',
+    registerRef: { locator: { kind: 'row', table: listed ? 'price_list_line' : 'purchase_register_line', id: '' } },
+    supplier: supplier?.supplier,
     masterRef: { locator: { kind: 'row', table: 'supplier', id: '' } },
     payer: { naziv: company.name, pib: company.pib, racun: payerAccount?.account_number ?? '' },
     policy: policyOf(company.approval_policy, `company ${c.company_id} approval_policy`),
@@ -139,7 +150,7 @@ async function documentRef(trx: Tx, documentId: string): Promise<SourceRef> {
   return { documentId: d.id, sha256: d.sha256, locator: { kind: 'line', n: 0 } };
 }
 
-async function supplierOn(trx: Tx, companyId: string, pib: string, day: string): Promise<Supplier | undefined> {
+async function supplierOn(trx: Tx, companyId: string, pib: string, day: string): Promise<{ id: string; supplier: Supplier } | undefined> {
   const s = await trx
     .selectFrom('supplier')
     .select(['id', 'version', 'name', 'pib', 'emails', 'phone'])
@@ -161,13 +172,16 @@ async function supplierOn(trx: Tx, companyId: string, pib: string, day: string):
     .executeTakeFirst();
   const source: SourceRef = { locator: { kind: 'row', table: 'supplier', id: s.id, version: s.version } };
   return {
-    naziv: s.name,
-    pib: s.pib,
-    racun: account?.account_number ?? '',
-    email: s.emails[0] ?? '',
-    telefon: s.phone ?? '',
-    source,
-    accountSource: account ? { locator: { kind: 'row', table: 'supplier_bank_account', id: account.id, version: account.version } } : source,
+    id: s.id,
+    supplier: {
+      naziv: s.name,
+      pib: s.pib,
+      racun: account?.account_number ?? '',
+      email: s.emails[0] ?? '',
+      telefon: s.phone ?? '',
+      source,
+      accountSource: account ? { locator: { kind: 'row', table: 'supplier_bank_account', id: account.id, version: account.version } } : source,
+    },
   };
 }
 
@@ -180,6 +194,7 @@ function policyOf(value: unknown, where: string): Policy {
     typeof p.approvalLimitRsd !== 'bigint' ||
     typeof p.priceTolerancePara !== 'bigint' ||
     typeof p.amountTolerancePara !== 'bigint' ||
+    (p.priceTolerancePct !== undefined && (typeof p.priceTolerancePct !== 'number' || !(p.priceTolerancePct >= 0))) ||
     typeof p.shortExpiryDays !== 'number' ||
     !vat ||
     (vat.scope !== 'line' && vat.scope !== 'document') ||
@@ -192,6 +207,7 @@ function policyOf(value: unknown, where: string): Policy {
     shortExpiryDays: p.shortExpiryDays,
     priceTolerancePara: p.priceTolerancePara,
     amountTolerancePara: p.amountTolerancePara,
+    ...(p.priceTolerancePct !== undefined ? { priceTolerancePct: p.priceTolerancePct } : {}),
     vatRounding: { scope: vat.scope, mode: vat.mode },
   };
 }
