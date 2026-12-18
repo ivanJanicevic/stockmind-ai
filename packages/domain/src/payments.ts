@@ -16,7 +16,8 @@ export interface PaymentOrder {
   source: string;
 }
 
-const PAYMENT_CODE = '221'; // šifra plaćanja: trade in goods
+// TODO(E13-T2, OQ-20): a per-order, per-supplier code; 221 for now.
+export const PAYMENT_CODE = '221'; // šifra plaćanja: trade in goods
 const csvCell = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 const rsd = (m: Minor) => toDecimal(m).toFixed(2).replace('.', ',');
 

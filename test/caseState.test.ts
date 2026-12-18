@@ -50,6 +50,10 @@ const ROWS: [CaseFrom, CaseEvent, CaseState][] = [
   ['approved', 'added_to_batch', 'in_payment_batch'],
   ['accepted_in_sef', 'added_to_batch', 'in_payment_batch'],
   ['in_payment_batch', 'batch_paid', 'paid'],
+  // E13-T1: back to the state it was added from (removed, dropped at export, batch cancelled).
+  ['in_payment_batch', 'removed_from_batch_to_ready', 'ready'],
+  ['in_payment_batch', 'removed_from_batch_to_approved', 'approved'],
+  ['in_payment_batch', 'removed_from_batch_to_accepted_in_sef', 'accepted_in_sef'],
   ...OPEN.map((s): [CaseFrom, CaseEvent, CaseState] => [s, 'case_closed', 'closed']),
 ];
 
@@ -76,6 +80,8 @@ test('invalid transitions are rejected', () => {
     ['needs_approval', 'added_to_batch'],
     ['needs_approval', 'sef_accepted'],
     ['matching', 'batch_paid'],
+    ['held', 'removed_from_batch_to_ready'], // only a batched case leaves a batch
+    ['paid', 'removed_from_batch_to_ready'], // a paid case stays paid
     ['new', 'case_closed'],
     ['paid', 'case_closed'],
     ['paid', 'input_changed'],

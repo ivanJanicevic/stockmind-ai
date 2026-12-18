@@ -681,6 +681,10 @@ export interface PaymentBatchTable {
   exported_at: InstantOrNull;
   paid_by: string | null;
   paid_at: InstantOrNull;
+  paid_on: DayOrNull; // E13-T1: the date a person marked it paid
+  cancelled_by: string | null;
+  cancelled_at: InstantOrNull;
+  cancel_reason: string | null;
 }
 
 export interface PaymentOrderTable {
@@ -699,6 +703,16 @@ export interface PaymentOrderTable {
   purpose: string;
   value_date: Day;
   created_at: CreatedAt;
+  // E13-T1 (20261218_e13t1_payment_batches)
+  case_version: number;
+  case_state: 'ready' | 'approved' | 'accepted_in_sef'; // the state it was added from
+  sources: Json<SourceRef[]>; // never empty
+  added_by: string;
+  paid_on: DayOrNull;
+  paid_by: string | null;
+  removed_at: InstantOrNull; // removed, dropped at export, or batch cancelled
+  removed_by: string | null;
+  removed_reason: string | null;
 }
 
 // ── POS, registers and analytics ───────────────────────────────────────────
