@@ -13,12 +13,14 @@ import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs } from './matchInputs.js';
 import { loadPlanningParams } from './planning.js';
 import { agreedPrice, changePrice, createPriceList, priceListLinesOn } from './priceLists.js';
+import { loadPriceListText, recordPriceListProposal } from './priceListProposals.js';
 
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
 export * from './planning.js';
 export * from './priceLists.js';
+export * from './priceListProposals.js';
 
 // The ids of one organization's fixture rows (test/helpers.ts seedTwoOrgs).
 export interface OrgFixture {
@@ -76,5 +78,14 @@ export const repositories: RepositoryEntry[] = [
     name: 'importPriceListsFromRegister',
     kind: 'write',
     run: (trx, t) => importPriceListsFromRegister(trx, { orgId: t.orgId, companyId: t.companyId }, { name: 'isolation', validFrom: '2026-11-01' }, { userId: t.userId }),
+  },
+  // priceListProposals.ts (E07-T6). confirm and reject first look the
+  // proposal up (row-level security hides another org's), as items.ts does;
+  // the fixture has no proposal row, so they have no entry here.
+  { name: 'loadPriceListText', kind: 'read', run: (trx, t) => loadPriceListText(trx, t.documentId) },
+  {
+    name: 'recordPriceListProposal',
+    kind: 'write',
+    run: (trx, t) => recordPriceListProposal(trx, { documentId: t.documentId, supplierId: t.supplierId, agentCallId: t.caseId, rows: [] }),
   },
 ];

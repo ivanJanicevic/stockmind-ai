@@ -7,7 +7,7 @@
 import type { ColumnType, Generated } from 'kysely';
 
 import type { Decision, Policy } from '../../domain/src/ap.js';
-import type { InvoiceDoc, NoteDoc } from '../../domain/src/documents.js';
+import type { CheckedPriceListRow, InvoiceDoc, NoteDoc } from '../../domain/src/documents.js';
 import type { Review } from '../../domain/src/findings.js';
 import type { Decimal, Minor } from '../../domain/src/money.js';
 import type { SourceRef } from '../../domain/src/sources.js';
@@ -279,6 +279,22 @@ export interface ItemMappingProposalTable {
   status: Defaulted<ItemMappingStatus>;
   item_id: string | null;
   supplier_item_id: string | null;
+  decided_by: string | null;
+  decided_at: InstantOrNull;
+  created_at: CreatedAt;
+}
+
+// A price-list reading waiting for a person (migration 20261218_e07t6).
+export interface PriceListProposalTable {
+  id: Id;
+  org_id: string;
+  company_id: string;
+  supplier_id: string;
+  document_id: string;
+  agent_call_id: string;
+  rows: Json<CheckedPriceListRow[]>;
+  status: Defaulted<ItemMappingStatus>;
+  price_list_id: string | null;
   decided_by: string | null;
   decided_at: InstantOrNull;
   created_at: CreatedAt;
@@ -830,6 +846,7 @@ export interface Database {
   item_mapping_proposal: ItemMappingProposalTable;
   price_list: PriceListTable;
   price_list_line: PriceListLineTable;
+  price_list_proposal: PriceListProposalTable;
   product: ProductTable;
   recipe_line: RecipeLineTable;
   planning_params: PlanningParamsTable;
