@@ -194,6 +194,7 @@ export interface InvitationTable {
   id: Id;
   org_id: string;
   email: string;
+  name: string | null; // the invitee's name, for their new app_user (E04-T3)
   org_role: OrgRole | null;
   company_id: string | null;
   company_role: CompanyRole | null;

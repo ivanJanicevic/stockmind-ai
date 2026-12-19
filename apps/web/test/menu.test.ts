@@ -7,14 +7,13 @@ const paths = (role: string | undefined) => menuFor(role).map((item) => item.pat
 describe('role-based menu', () => {
   it('gives agency admins and bookkeepers the bookkeeping screens', () => {
     for (const role of ['agency_admin', 'bookkeeper']) {
-      expect(paths(role)).toEqual([ROUTES.inbox, ROUTES.masterData, ROUTES.monthEnd]);
+      expect(paths(role)).toEqual([ROUTES.inbox, ROUTES.masterData, ROUTES.monthEnd, ROUTES.team]);
     }
   });
 
   it('gives owners and approvers their home and approvals', () => {
-    for (const role of ['client_owner', 'client_approver']) {
-      expect(paths(role)).toEqual([ROUTES.ownerHome, ROUTES.approvals]);
-    }
+    expect(paths('client_owner')).toEqual([ROUTES.ownerHome, ROUTES.approvals, ROUTES.team]);
+    expect(paths('client_approver')).toEqual([ROUTES.ownerHome, ROUTES.approvals]);
     expect(paths('client_viewer')).toEqual([ROUTES.ownerHome]);
   });
 
