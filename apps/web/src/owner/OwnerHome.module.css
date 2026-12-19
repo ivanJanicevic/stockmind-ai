@@ -181,3 +181,11 @@
   padding-left: var(--space-4);
   word-break: break-word;
 }
+
+/* E12-T5: the held item's link to the held-case view, a large touch target. */
+.open {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: var(--font-weight-bold);
+}

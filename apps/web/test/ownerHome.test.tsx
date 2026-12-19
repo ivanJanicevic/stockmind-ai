@@ -37,6 +37,13 @@ const base = (id: string, ref: string, supplier: string, para: string, due: stri
   canDecide,
 });
 
+const check = (id: string, name: string, detail: string, impact: string) => {
+  const r = { locator: { kind: 'row' as const, table: 'check_result', id } };
+  return { name, detail, impact: { para: impact, sources: [r] }, sources: [r, doc(detail.split(':')[0] ?? '')] };
+};
+const PRICE = check('k4', 'price OPT-CC-025', 'OPT-CC-025 Coca-Cola 0,25l: invoiced 79,00, agreed 72,00 per kom (excl. VAT)', '20160');
+const QUANTITY = check('k5', 'quantity ZP-ESP-1000', 'ZP-ESP-1000 Espresso zrno 1kg: invoiced 22, delivered 20 kg', '320000');
+
 function sample(canDecide = true): OwnerHome {
   return {
     companies: [{ id: 'co-1', name: 'Plava Šolja d.o.o.', canDecide }],
@@ -48,10 +55,10 @@ function sample(canDecide = true): OwnerHome {
         ...base('c4', '04', 'Osvežavajuća pića d.o.o.', '1209600', '2026-12-22', canDecide),
         state: 'held',
         explanation: { text: 'Dobavljač je naplatio 79,00 umesto dogovorenih 72,00 za Coca-Colu.', checks: ['price OPT-CC-025'], sources: [{ locator: { kind: 'row', table: 'hold_explanation', id: 'h1' } }] },
-        failedChecks: ['price OPT-CC-025'],
+        failedChecks: [PRICE],
         claimSentAt: '2026-12-03T09:00:00.000Z',
       },
-      { ...base('c5', '05', 'Zrno Plus d.o.o.', '3528000', '2026-12-24', canDecide), state: 'held', explanation: null, failedChecks: ['quantity ZP-ESP-1000'], claimSentAt: null },
+      { ...base('c5', '05', 'Zrno Plus d.o.o.', '3528000', '2026-12-24', canDecide), state: 'held', explanation: null, failedChecks: [QUANTITY], claimSentAt: null },
     ],
     upcoming: [{ ...base('c6', '06', 'Mlekara Sever d.o.o.', '1800000', '2026-12-28', canDecide), state: 'ready' }],
     summary: {
@@ -118,7 +125,11 @@ describe('owner home', () => {
 
     const held = await block('owner.held.title');
     expect(within(held).getByText('Dobavljač je naplatio 79,00 umesto dogovorenih 72,00 za Coca-Colu.')).toBeTruthy();
-    expect(within(held).getByText(sr('owner.held.checks', { checks: 'quantity ZP-ESP-1000' }))).toBeTruthy();
+    // Without an explanation, the plain sentence from the check's own data (E12-T5).
+    expect(within(held).getByText(sr('owner.hold.quantity', { product: 'Espresso zrno 1kg', invoiced: '22', delivered: '20', unit: 'kg' }))).toBeTruthy();
+    expect(within(held).queryByText(/quantity ZP-ESP-1000/)).toBeNull();
+    // Each held item opens the held-case view.
+    expect(within(held).getAllByRole('link', { name: sr('owner.held.open') }).map((a) => a.getAttribute('href'))).toEqual(['/home/cases/c4', '/home/cases/c5']);
     expect(within(held).getByText(sr('owner.held.claimSent', { date: '03.12.2026.' }))).toBeTruthy();
     // Every figure can be opened to its source.
     expect(within(held).getAllByText(sr('owner.source'))).toHaveLength(2);
@@ -160,6 +171,10 @@ describe('owner home', () => {
     renderHome();
     expect(await screen.findByRole('heading', { name: translate('en', 'owner.held.title') })).toBeTruthy();
     expect(screen.getByRole('heading', { name: translate('en', 'owner.waiting.title') })).toBeTruthy();
+    // The agent's text is Serbian: English shows the plain sentences instead.
+    expect(screen.queryByText('Dobavljač je naplatio 79,00 umesto dogovorenih 72,00 za Coca-Colu.')).toBeNull();
+    expect(screen.getByText(translate('en', 'owner.hold.price', { product: 'Coca-Cola 0,25l', invoiced: '79,00', agreed: '72,00', unit: 'kom' }))).toBeTruthy();
+    expect(screen.getByText(translate('en', 'owner.hold.quantity', { product: 'Espresso zrno 1kg', invoiced: '22', delivered: '20', unit: 'kg' }))).toBeTruthy();
   });
 
   it('shows an error with a retry when the API fails', async () => {

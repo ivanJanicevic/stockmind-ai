@@ -1,5 +1,5 @@
-// GET /api/owner/home (apps/api/src/routes/owner.ts): the owner's home
-// screen. The states are decide()'s, read through the API; the browser only
+// GET /api/owner/home and GET /api/owner/cases/:caseId
+// (apps/api/src/routes/owner.ts): the owner's home screen and held-case view. The states are decide()'s, read through the API; the browser only
 // formats them. Money is para as a digit string; every figure carries its
 // sources.
 
@@ -38,11 +38,19 @@ export type ApprovalReason = { kind: 'above_limit'; limit: Figure } | { kind: 'p
 
 export type WaitingCase = HomeCase & { reason: ApprovalReason | null };
 
+// A failed blocking check, as matchInvoice wrote it (name, detail): the
+// plain sentences without an explanation are built from these (holdText.ts).
+export type FailedCheck = { name: string; detail: string; impact: Figure; sources: SourceRef[] };
+
 export type HeldCase = HomeCase & {
   explanation: { text: string; checks: string[]; sources: SourceRef[] } | null;
-  failedChecks: string[];
+  failedChecks: FailedCheck[];
   claimSentAt: string | null;
 };
+
+// GET /api/owner/cases/:caseId (E12-T5): one case for the held-case view.
+export type OwnerClaim = { status: 'draft' | 'edited' | 'sent'; createdAt: string; sentAt: string | null; sources: SourceRef[] };
+export type OwnerCaseDetail = HeldCase & { companyName: string; claim: OwnerClaim | null };
 
 export type Total = { count: number; para: string; sources: SourceRef[] };
 
@@ -62,5 +70,16 @@ const isOwnerHome = (v: unknown): v is OwnerHome => {
 export async function fetchOwnerHome(companyId: string | null): Promise<OwnerHome> {
   const body = await api<unknown>(`/api/owner/home${companyId ? `?companyId=${encodeURIComponent(companyId)}` : ''}`);
   if (!isOwnerHome(body)) throw new Error('unexpected /api/owner/home response');
+  return body;
+}
+
+const isOwnerCase = (v: unknown): v is OwnerCaseDetail => {
+  const c = v as Partial<OwnerCaseDetail> | null;
+  return !!c && typeof c.caseId === 'string' && typeof c.state === 'string' && Array.isArray(c.failedChecks);
+};
+
+export async function fetchOwnerCase(caseId: string): Promise<OwnerCaseDetail> {
+  const body = await api<unknown>(`/api/owner/cases/${encodeURIComponent(caseId)}`);
+  if (!isOwnerCase(body)) throw new Error('unexpected /api/owner/cases response');
   return body;
 }
