@@ -26,8 +26,12 @@ services:
   # minio-init creates the bucket (versioning and object lock) and the app
   # user stockmind-app/stockmind-app-secret, which may only put and get
   # (docker/minio/init.sh).
+  # Opt-in: docker compose --profile storage up -d. MinIO no longer publishes
+  # public images (Docker Hub and quay.io refuse the pull), so it is off by
+  # default; the storage tests skip without S3_ENDPOINT.
   minio:
     image: minio/minio
+    profiles: ["storage"]
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: stockmind
@@ -39,8 +43,9 @@ services:
       - miniodata:/data
 
   minio-init:
-    # minio/mc is no longer on Docker Hub; the server image ships mc.
+    # The server image ships mc (minio/mc is gone from Docker Hub).
     image: minio/minio
+    profiles: ["storage"]
     depends_on:
       - minio
     environment:
