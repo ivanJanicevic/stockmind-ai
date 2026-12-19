@@ -7,6 +7,7 @@ import { PublicLayout } from './layout/PublicLayout';
 import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
 import { InboxPage } from './pages/Inbox';
+import { OwnerCase } from './owner/OwnerCase';
 import { OwnerHome } from './owner/OwnerHome';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
 import { OnboardingWizard } from './pages/onboarding/OnboardingWizard';
@@ -45,6 +46,7 @@ export function AppRoutes() {
             <Route path={ROUTES.masterData} element={<Placeholder titleKey="nav.masterData" task="E11-T4" />} />
             <Route path={ROUTES.monthEnd} element={<Placeholder titleKey="nav.monthEnd" task="E11-T5" />} />
             <Route path={ROUTES.ownerHome} element={<OwnerHome />} />
+            <Route path={ROUTES.ownerCase} element={<OwnerCase />} />
             <Route path={ROUTES.approvals} element={<Placeholder titleKey="nav.approvals" task="E12-T2" />} />
             <Route path={ROUTES.receive} element={<Placeholder titleKey="nav.receive" task="E12-T4" />} />
             <Route path={ROUTES.onboardingNew} element={<OnboardingWizard />} />

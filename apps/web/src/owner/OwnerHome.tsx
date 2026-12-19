@@ -11,6 +11,7 @@ import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { Spinner } from '../ui/Spinner';
 import { fetchOwnerHome, type HeldCase, type HomeCase, type OwnerHome as Home, type SourceRef, type Total, type WaitingCase } from './api';
+import { holdText } from './holdText';
 import { useInstall } from './install';
 import styles from './OwnerHome.module.css';
 
@@ -186,7 +187,7 @@ function SummaryTile({ href, label, total }: { href: string; label: string; tota
 }
 
 // Supplier, amount, due date and invoice number: the line every item starts with.
-function CaseHead({ c, company }: { c: HomeCase; company: string | undefined }) {
+export function CaseHead({ c, company }: { c: HomeCase; company: string | undefined }) {
   const { t } = useT();
   return (
     <div className={styles.head}>
@@ -227,20 +228,28 @@ function WaitingItem({ c, company }: { c: WaitingCase; company: string | undefin
   );
 }
 
+// The plain-language status (E12-T5): the agent's explanation, or the
+// sentences built from the failed checks, each with its sources; the
+// held-case view has the rest.
 function HeldItem({ c, company }: { c: HeldCase; company: string | undefined }) {
-  const { t } = useT();
+  const { t, locale } = useT();
+  const hold = holdText(c, locale);
+  const why = hold.fromAgent ? (c.explanation?.sources ?? []) : c.failedChecks.flatMap((f) => f.sources);
   return (
     <div className={styles.item}>
       <CaseHead c={c} company={company} />
-      <p className={styles.explanation}>{c.explanation ? c.explanation.text : t('owner.held.checks', { checks: c.failedChecks.join(', ') })}</p>
+      <p className={styles.explanation}>{hold.text}</p>
       {c.claimSentAt && <span className={styles.meta}>{t('owner.held.claimSent', { date: formatDate(c.claimSentAt) })}</span>}
-      <Sources refs={[...(c.amount?.sources ?? []), ...(c.explanation?.sources ?? [])]} />
+      <Sources refs={[...(c.amount?.sources ?? []), ...why]} />
+      <Link className={styles.open} to={ROUTES.ownerCase.replace(':caseId', encodeURIComponent(c.caseId))}>
+        {t('owner.held.open')}
+      </Link>
     </div>
   );
 }
 
 // Every figure can be opened to its source.
-function Sources({ refs }: { refs: SourceRef[] }) {
+export function Sources({ refs }: { refs: SourceRef[] }) {
   const { t } = useT();
   if (refs.length === 0) return null;
   const label = (r: SourceRef) => {

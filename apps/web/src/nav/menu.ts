@@ -12,6 +12,7 @@ export const ROUTES = {
   masterData: '/master-data',
   monthEnd: '/month-end',
   ownerHome: '/home',
+  ownerCase: '/home/cases/:caseId',
   approvals: '/approvals',
   receive: '/receive',
   onboardingNew: '/onboarding/new',

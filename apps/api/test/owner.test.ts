@@ -4,7 +4,8 @@
 // decision table: 01 needs approval, 03/04/05/07/08 held, 06 ready.
 //
 // - the owner sees the demo's counts and totals, every figure with sources;
-// - a held case shows its hold_explanation, or the failed checks' names;
+// - a held case shows its hold_explanation and its failed checks (name,
+//   detail, sourced impact);
 // - an owner with 2 companies sees exactly those 2; another company's owner
 //   sees none of them, and asking for a company outside the scope is 404;
 // - a viewer sees the same screen read-only (canDecide false).
@@ -19,7 +20,7 @@ import { toJsonb } from '../../../packages/db/src/codec.js';
 import { loadMatchInputs } from '../../../packages/db/src/repositories/matchInputs.js';
 import { withAdmin, withTenant } from '../../../packages/db/src/tx.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
-import type { OwnerHome } from '../src/routes/owner.js';
+import type { OwnerCaseDetail, OwnerHome } from '../src/routes/owner.js';
 import { createApiTest, Jar, seedUser, send, signInWithMagicLink, SKIP_WITHOUT_DB, type ApiTest, type OrgSeed } from './helpers.js';
 
 const DECISIONS: Record<string, string> = { '01': 'needs_approval', '03': 'held', '04': 'held', '05': 'held', '06': 'ready', '07': 'held', '08': 'held' };
@@ -35,7 +36,8 @@ const EXPLANATION = 'Dobavljač je naplatio Coca-Colu više od dogovorene cene, 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 // case.match + case.decide for every demo case, without the job queue.
-async function decideDemo(api: ApiTest, demo: DemoTenant): Promise<void> {
+// explanations: the hold_explanation text stored per case ref.
+async function decideDemo(api: ApiTest, demo: DemoTenant, explanations: Record<string, string> = { '04': EXPLANATION }): Promise<void> {
   await withTenant(api.t.app, demo.orgId, async (trx) => {
     for (const [ref, caseId] of demo.caseIds) {
       const m = await loadMatchInputs(trx, caseId);
@@ -80,8 +82,9 @@ async function decideDemo(api: ApiTest, demo: DemoTenant): Promise<void> {
         })
         .execute();
       await trx.updateTable('ap_case').set({ state: decision as 'held' | 'needs_approval' | 'ready' }).where('id', '=', caseId).execute();
-      // Only 04 has an explanation; the others fall back to their failed checks.
-      if (ref === '04') {
+      // By default only 04 has an explanation; the others fall back to their failed checks.
+      const text = explanations[ref];
+      if (text !== undefined) {
         const { id: callId } = await trx
           .insertInto('agent_call')
           .values({
@@ -110,7 +113,7 @@ async function decideDemo(api: ApiTest, demo: DemoTenant): Promise<void> {
             case_id: caseId,
             case_version: 1,
             match_run_id: runId,
-            text: EXPLANATION,
+            text,
             checks: cited.map((x) => x.name),
             sources: toJsonb(cited.flatMap((x) => x.sources)),
             agent_call_id: callId,
@@ -214,11 +217,21 @@ describe('GET /api/owner/home', { skip: SKIP_WITHOUT_DB }, () => {
     assert.equal(h.waiting[0]?.canDecide, true);
   });
 
-  test("a held case shows its explanation, or the failed checks' names without one", async () => {
+  test('a held case shows its explanation and its failed checks, each sourced', async () => {
     const h = (await (await home('vlasnik@plavasolja.example', '203.0.113.62')).json()) as OwnerHome;
     for (const c of h.held) {
       const ref = c.caseRef ?? '';
-      assert.deepEqual(c.failedChecks, FAILED[ref], `case ${ref}`);
+      assert.deepEqual(
+        c.failedChecks.map((f) => f.name),
+        FAILED[ref],
+        `case ${ref}`
+      );
+      for (const f of c.failedChecks) {
+        assert.ok(f.detail, `case ${ref}: ${f.name} has its detail`);
+        assert.equal(f.sources[0]?.locator.kind, 'row');
+        assert.ok(f.sources.length > 1, `case ${ref}: ${f.name} cites its documents`);
+        assert.deepEqual(f.impact.sources, [f.sources[0]]);
+      }
       if (ref === '04') {
         assert.equal(c.explanation?.text, EXPLANATION);
         assert.deepEqual(c.explanation?.checks, ['price OPT-CC-025']);
@@ -285,5 +298,133 @@ describe('GET /api/owner/home', { skip: SKIP_WITHOUT_DB }, () => {
     assert.equal(res.status, 200);
     const h = (await res.json()) as OwnerHome;
     assert.deepEqual([h.companies, h.waiting, h.held, h.upcoming, h.summary.needsApproval.count], [[], [], [], [], 0]);
+  });
+});
+
+// GET /api/owner/cases/:caseId (E12-T5): the owner's held-case view.
+//
+// - a held case: the explanation, the failed checks with their sources, and
+//   the claim the bookkeeper sent;
+// - an explanation with a figure that is not in the failed checks (crafted
+//   agent output stored behind the guard's back) is never shown;
+// - a case that isn't held has no explanation, checks or claim;
+// - another company's owner, a receiver, an unknown or malformed id: 404; a
+//   user of another organization: 403.
+describe('GET /api/owner/cases/:caseId', { skip: SKIP_WITHOUT_DB }, () => {
+  let api!: ApiTest;
+  let demo!: DemoTenant;
+  let other!: OrgSeed & { caseId: string };
+  const CRAFTED = 'Faktura je veća za 12.345,67 od dogovorenog iznosa.';
+  const SENT_AT = new Date('2026-12-03T09:00:00.000Z');
+
+  const jars = new Map<string, Jar>();
+  const jarOf = async (email: string, ip: string) => {
+    let jar = jars.get(email);
+    if (!jar) {
+      jar = await signInWithMagicLink(api, email, ip);
+      jars.set(email, jar);
+    }
+    return jar;
+  };
+  const view = async (email: string, ip: string, caseId: string) => send(api.app, `/api/owner/cases/${caseId}`, { jar: await jarOf(email, ip), headers: { 'x-org-id': demo.orgId } });
+  const caseOf = (ref: string) => demo.caseIds.get(ref)!;
+
+  before(async () => {
+    if (SKIP_WITHOUT_DB) return;
+    api = await createApiTest();
+    demo = await seedDemo(api.t.app, api.t.admin);
+    await decideDemo(api, demo, { '04': EXPLANATION, '05': CRAFTED });
+    other = await otherCompany(api, demo, 'Pekara Zora d.o.o.', 8_000_000n);
+    await withTenant(api.t.app, demo.orgId, (trx) =>
+      trx
+        .insertInto('claim')
+        .values({
+          org_id: demo.orgId,
+          case_id: caseOf('04'),
+          case_version: 1,
+          status: 'sent',
+          to_email: 'prodaja@dobavljac.example',
+          subject: 'Reklamacija',
+          body: 'Reklamacija',
+          sent_by: demo.ownerId,
+          sent_at: SENT_AT,
+        })
+        .execute()
+    );
+  });
+  after(async () => {
+    await api?.drop();
+  });
+
+  test('a held case: the explanation, the sourced failed checks and the sent claim', async () => {
+    const res = await view('vlasnik@plavasolja.example', '203.0.113.80', caseOf('04'));
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const d = (await res.json()) as OwnerCaseDetail;
+    assert.equal(d.caseId, caseOf('04'));
+    assert.equal(d.state, 'held');
+    assert.ok(d.companyName);
+    assert.equal(d.canDecide, true);
+    assert.equal(d.explanation?.text, EXPLANATION);
+    assert.deepEqual(
+      d.failedChecks.map((f) => f.name),
+      FAILED['04']
+    );
+    assert.ok(d.failedChecks.every((f) => f.detail && f.sources.length > 1));
+    assert.equal(d.claim?.status, 'sent');
+    assert.equal(d.claim?.sentAt, SENT_AT.toISOString());
+    assert.equal(d.claim?.sources[0]?.locator.kind, 'row');
+    assert.equal(d.claimSentAt, SENT_AT.toISOString());
+    assert.ok(d.amount && d.amount.sources.length > 1, 'the amount cites the printed total');
+  });
+
+  test('an explanation with a figure not in the failed checks is never shown', async () => {
+    const d = (await (await view('vlasnik@plavasolja.example', '203.0.113.81', caseOf('05'))).json()) as OwnerCaseDetail;
+    assert.equal(d.explanation, null);
+    assert.deepEqual(
+      d.failedChecks.map((f) => f.name),
+      FAILED['05']
+    );
+    assert.equal(d.claim, null);
+    // Nor on the home screen.
+    const jar = await jarOf('vlasnik@plavasolja.example', '203.0.113.81');
+    const h = (await (await send(api.app, '/api/owner/home', { jar, headers: { 'x-org-id': demo.orgId } })).json()) as OwnerHome;
+    assert.equal(h.held.find((c) => c.caseRef === '05')?.explanation, null);
+    assert.equal(h.held.find((c) => c.caseRef === '04')?.explanation?.text, EXPLANATION);
+  });
+
+  test("a case that isn't held has no explanation, checks or claim", async () => {
+    const d = (await (await view('vlasnik@plavasolja.example', '203.0.113.82', caseOf('06'))).json()) as OwnerCaseDetail;
+    assert.equal(d.state, 'ready');
+    assert.deepEqual([d.explanation, d.failedChecks, d.claim], [null, [], null]);
+  });
+
+  test('scope: another company, an unknown or malformed id are 404; another org is 403', async () => {
+    assert.equal((await send(api.app, `/api/owner/cases/${caseOf('04')}`)).status, 401);
+    assert.equal((await view('vlasnik@plavasolja.example', '203.0.113.83', other.caseId)).status, 404);
+    assert.equal((await view('vlasnik@plavasolja.example', '203.0.113.83', randomUUID())).status, 404);
+    assert.equal((await view('vlasnik@plavasolja.example', '203.0.113.83', 'not-a-uuid')).status, 404);
+
+    await seedUser(api.t, 'vlasnica@zora.example', 'Vlasnica Zore', other, { scope: 'company', role: 'client_owner' });
+    assert.equal((await view('vlasnica@zora.example', '203.0.113.84', caseOf('04'))).status, 404);
+    assert.equal((await view('vlasnica@zora.example', '203.0.113.84', other.caseId)).status, 200);
+
+    const outsiderOrg = await withAdmin(api.t.admin, async (trx) => {
+      const { id: orgId } = await trx.insertInto('organization').values({ name: 'Druga agencija', kind: 'agency' }).returning('id').executeTakeFirstOrThrow();
+      const { id: companyId } = await trx.insertInto('company').values({ org_id: orgId, name: 'Drugi kafe', pib: '100000036', vat_payer: true }).returning('id').executeTakeFirstOrThrow();
+      const { id: locationId } = await trx.insertInto('location').values({ org_id: orgId, company_id: companyId, name: 'Drugi kafe' }).returning('id').executeTakeFirstOrThrow();
+      return { orgId, companyId, locationId };
+    });
+    await seedUser(api.t, 'drugi@kafe.example', 'Drugi vlasnik', outsiderOrg, { scope: 'company', role: 'client_owner' });
+    assert.equal((await view('drugi@kafe.example', '203.0.113.85', caseOf('04'))).status, 403);
+  });
+
+  test('a viewer may open it read-only; a receiver may not', async () => {
+    const demoOrg: OrgSeed = { orgId: demo.orgId, companyId: demo.companyId, locationId: demo.locationId };
+    await seedUser(api.t, 'pregled@plavasolja.example', 'Pregled', demoOrg, { scope: 'company', role: 'client_viewer' });
+    const res = await view('pregled@plavasolja.example', '203.0.113.86', caseOf('04'));
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as OwnerCaseDetail).canDecide, false);
+    assert.equal((await view('sank@plavasolja.example', '203.0.113.87', caseOf('04'))).status, 404);
   });
 });
