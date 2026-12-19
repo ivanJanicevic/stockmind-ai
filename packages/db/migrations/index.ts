@@ -27,6 +27,7 @@ import * as e10t4DecisionAmount from './20261218_e10t4_decision_amount.js';
 import * as e13t1PaymentBatches from './20261218_e13t1_payment_batches.js';
 import * as e04t1Auth from './20261219_e04t1_auth.js';
 import * as e04t2AccessSettings from './20261219_e04t2_access_settings.js';
+import * as e11t5PeriodLock from './20261219_e11t5_period_lock.js';
 
 export const migrations: Record<string, Migration> = {
   '0001_roles': roles,
@@ -51,4 +52,5 @@ export const migrations: Record<string, Migration> = {
   '20261218_e13t1_payment_batches': e13t1PaymentBatches,
   '20261219_e04t1_auth': e04t1Auth,
   '20261219_e04t2_access_settings': e04t2AccessSettings,
+  '20261219_e11t5_period_lock': e11t5PeriodLock,
 };

@@ -7,6 +7,7 @@ import { PublicLayout } from './layout/PublicLayout';
 import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
+import { MonthEnd } from './pages/MonthEnd';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
 import { TotpEnrol, TotpVerify } from './pages/Totp';
@@ -40,7 +41,7 @@ export function AppRoutes() {
             <Route path={ROUTES.inbox} element={<Placeholder titleKey="nav.inbox" task="E11-T2" />} />
             <Route path={ROUTES.caseDetail} element={<Placeholder titleKey="page.case" task="E11-T3" />} />
             <Route path={ROUTES.masterData} element={<Placeholder titleKey="nav.masterData" task="E11-T4" />} />
-            <Route path={ROUTES.monthEnd} element={<Placeholder titleKey="nav.monthEnd" task="E11-T5" />} />
+            <Route path={ROUTES.monthEnd} element={<MonthEnd />} />
             <Route path={ROUTES.ownerHome} element={<Placeholder titleKey="nav.ownerHome" task="E12-T1" />} />
             <Route path={ROUTES.approvals} element={<Placeholder titleKey="nav.approvals" task="E12-T2" />} />
             <Route path={ROUTES.receive} element={<Placeholder titleKey="nav.receive" task="E12-T4" />} />

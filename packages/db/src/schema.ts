@@ -737,6 +737,22 @@ export interface PaymentBatchTable {
   cancel_reason: string | null;
 }
 
+// E11-T5: a closed month of a company (period = its first day). Reopening
+// fills reopened_*; a later close is a new row.
+export interface PeriodLockTable {
+  id: Id;
+  org_id: string;
+  company_id: string;
+  period: Day;
+  locked_by: string;
+  locked_at: CreatedAt;
+  blockers: Json<Record<string, number>>; // the checklist's counts per item when it was closed
+  close_reason: string | null;
+  reopened_by: string | null;
+  reopened_at: InstantOrNull;
+  reopen_reason: string | null;
+}
+
 export interface PaymentOrderTable {
   id: Id;
   org_id: string;
@@ -927,6 +943,7 @@ export interface Database {
   sef_action: SefActionTable;
   payment_batch: PaymentBatchTable;
   payment_order: PaymentOrderTable;
+  period_lock: PeriodLockTable;
 
   pos_import: PosImportTable;
   pos_receipt_line: PosReceiptLineTable;

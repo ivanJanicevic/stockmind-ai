@@ -14,6 +14,7 @@ import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs, loadTwoWayInputs } from './matchInputs.js';
 import { addMembership, assignCompany, changeMembershipRole, loadActor, removeMembership, unassignCompany } from './memberships.js';
 import { loadMissingDocuments } from './missingDocuments.js';
+import { monthEndRepositories } from './monthEnd.registry.js';
 import { addCaseReceipts, caseReceiptIds, freeReceipts, openInvoiceCases, pairingCandidates, receiptsWithNoteNo, receiptUse } from './pairing.js';
 import { loadPlanningParams } from './planning.js';
 import { companyPolicy, replayDecisions, updateCompanyPolicy } from './policy.js';
@@ -149,4 +150,5 @@ export const repositories: RepositoryEntry[] = [
   { name: 'removeMembership', kind: 'write', run: (trx, t) => removeMembership(trx, { userId: t.userId }, { scope: 'org', userId: t.userId }) },
   { name: 'assignCompany', kind: 'write', run: (trx, t) => assignCompany(trx, { userId: t.userId }, { userId: t.userId, companyId: t.companyId }) },
   { name: 'unassignCompany', kind: 'write', run: (trx, t) => unassignCompany(trx, { userId: t.userId }, { userId: t.userId, companyId: t.companyId }) },
+  ...monthEndRepositories,
 ];
