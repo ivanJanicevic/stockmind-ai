@@ -125,9 +125,9 @@ async function decideDemo(api: ApiTest, demo: DemoTenant, explanations: Record<s
 }
 
 // Another company of the demo org with one case waiting for approval.
-async function otherCompany(api: ApiTest, demo: DemoTenant, name: string, amount: bigint): Promise<OrgSeed & { caseId: string }> {
+async function otherCompany(api: ApiTest, demo: DemoTenant, name: string, pib: string, amount: bigint): Promise<OrgSeed & { caseId: string }> {
   return withAdmin(api.t.admin, async (trx) => {
-    const { id: companyId } = await trx.insertInto('company').values({ org_id: demo.orgId, name, pib: '100000029', vat_payer: true }).returning('id').executeTakeFirstOrThrow();
+    const { id: companyId } = await trx.insertInto('company').values({ org_id: demo.orgId, name, pib, vat_payer: true }).returning('id').executeTakeFirstOrThrow();
     const { id: locationId } = await trx.insertInto('location').values({ org_id: demo.orgId, company_id: companyId, name }).returning('id').executeTakeFirstOrThrow();
     const { id: caseId } = await trx
       .insertInto('ap_case')
@@ -161,8 +161,8 @@ describe('GET /api/owner/home', { skip: SKIP_WITHOUT_DB }, () => {
     api = await createApiTest();
     demo = await seedDemo(api.t.app, api.t.admin);
     await decideDemo(api, demo);
-    second = await otherCompany(api, demo, 'Bar Sunce d.o.o.', 7_000_000n);
-    third = await otherCompany(api, demo, 'Pekara Zora d.o.o.', 8_000_000n);
+    second = await otherCompany(api, demo, 'Bar Sunce d.o.o.', '100000029', 7_000_000n);
+    third = await otherCompany(api, demo, 'Pekara Zora d.o.o.', '100000045', 8_000_000n);
   });
   after(async () => {
     await api?.drop();
@@ -334,7 +334,7 @@ describe('GET /api/owner/cases/:caseId', { skip: SKIP_WITHOUT_DB }, () => {
     api = await createApiTest();
     demo = await seedDemo(api.t.app, api.t.admin);
     await decideDemo(api, demo, { '04': EXPLANATION, '05': CRAFTED });
-    other = await otherCompany(api, demo, 'Pekara Zora d.o.o.', 8_000_000n);
+    other = await otherCompany(api, demo, 'Pekara Zora d.o.o.', '100000045', 8_000_000n);
     await withTenant(api.t.app, demo.orgId, (trx) =>
       trx
         .insertInto('claim')

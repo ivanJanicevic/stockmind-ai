@@ -10,6 +10,7 @@ import { blockingFailures, decide, matchInvoice, matchTwoWay, type Check } from 
 import type { InvoiceDoc } from '../../domain/src/documents.js';
 import { minor, toRsdNumber } from '../../domain/src/money.js';
 import { seedDemo, type DemoTenant } from '../../../scripts/seed-demo.js';
+import { toJsonb } from '../src/codec.js';
 import { createApCase } from '../src/import/ap.js';
 import { insertDocument, insertDocumentText, insertExtraction } from '../src/import/documents.js';
 import { accountSeenOnInvoice, confirmSupplierAccount, loadMatchInputs, loadMissingDocuments, loadTwoWayInputs } from '../src/repositories/index.js';
@@ -129,7 +130,7 @@ describe('E10-T3 checks on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, (
       const payer = await trx.selectFrom('company_bank_account').select('id').where('company_id', '=', demo.companyId).where('is_default', '=', true).executeTakeFirstOrThrow();
       const batch = await trx
         .insertInto('payment_batch')
-        .values({ org_id: demo.orgId, company_id: demo.companyId, payer_account_id: payer.id, status: 'paid', created_by: demo.ownerId, paid_by: demo.ownerId, paid_at: new Date() })
+        .values({ org_id: demo.orgId, company_id: demo.companyId, payer_account_id: payer.id, status: 'paid', created_by: demo.ownerId, paid_by: demo.ownerId, paid_at: new Date(), paid_on: '2026-12-10' })
         .returning('id')
         .executeTakeFirstOrThrow();
       const order = await trx
@@ -145,6 +146,12 @@ describe('E10-T3 checks on the seeded demo tenant', { skip: SKIP_WITHOUT_DB }, (
           payment_code: '221',
           purpose: 'Plaćanje računa (sintetički)',
           value_date: '2026-12-10',
+          case_version: paidCase.version,
+          case_state: 'ready',
+          sources: toJsonb([{ locator: { kind: 'row', table: 'ap_case', id: paidCase.id } }]),
+          added_by: demo.ownerId,
+          paid_on: '2026-12-10',
+          paid_by: demo.ownerId,
         })
         .returning('id')
         .executeTakeFirstOrThrow();

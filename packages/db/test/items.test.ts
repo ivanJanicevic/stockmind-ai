@@ -44,6 +44,9 @@ async function agentCall(trx: Tx, f: OrgFixture): Promise<string> {
       input_hash: hash,
       idempotency_key: `map_items:supplier/${f.supplierId}:-:${hash}`,
       status: 'succeeded',
+      // A succeeded call needs its raw output pinned (agent_call_succeeded_output).
+      output_storage_key: `test/agent-output/${hash}`,
+      output_storage_version: 'v1',
     })
     .returning('id')
     .executeTakeFirstOrThrow();

@@ -138,7 +138,9 @@ describe('approval card evidence', { skip: SKIP_WITHOUT_DB }, () => {
         assert.equal(s.quote, s.ref.quote ?? null);
       }
     }
-    assert.ok(e.checks.some((c) => c.sources.some((s) => s.quote)), 'some check quotes a document');
+    // Checks cite the stored document as a whole (matchInputs documentRef, line 0);
+    // the printed quotes are on the amount and due date above.
+    assert.ok(e.checks.some((c) => c.sources.some((s) => s.documentId)), 'some check cites a stored document');
 
     const docs = demo.documents.get('01')!;
     assert.deepEqual(

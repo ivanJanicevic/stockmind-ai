@@ -119,8 +119,11 @@ export function createAuth({ config, authDb, appDb, mailer }: AuthDeps) {
       },
       encryptOAuthTokens: true,
       // A Google sign-in links to the existing user with the same email;
-      // Google verifies its addresses.
-      accountLinking: { enabled: true, trustedProviders: ['google'] },
+      // Google verifies its addresses. Users exist only by invitation or an
+      // admin (no self-signup), and are created with email_verified false,
+      // so better-auth's default requireLocalEmailVerified would refuse every
+      // link with account_not_linked.
+      accountLinking: { enabled: true, trustedProviders: ['google'], requireLocalEmailVerified: false },
     },
     verification: {
       modelName: 'verification',

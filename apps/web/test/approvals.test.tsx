@@ -74,6 +74,7 @@ function mockApi(a: Api) {
     if (path === '/api/me') return reply(200, a.me ?? me());
     if (path === '/api/approvals/pending') return reply(200, { approvals: a.pending() });
     if (path.endsWith('/evidence')) return reply(200, (a.evidence ?? evidence)());
+    if (path.startsWith('/api/documents/') && path.endsWith('/content')) return reply(200, null);
     if (path.endsWith('/approvals') && init?.method === 'POST') {
       const r = a.decide?.(JSON.parse(String(init.body))) ?? { status: 201, body: { approvalId: 'a1', decision: 'approve', decidedAt: '2026-12-19T10:00:00.000Z', caseState: 'needs_approval' } };
       return reply(r.status, r.body);

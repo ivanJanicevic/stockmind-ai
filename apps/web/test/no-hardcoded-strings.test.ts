@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Lint check (E11-T1 acceptance): user-visible text must come from the
 // message files, never be hard-coded in components. Scans every .tsx file in
 // src/ for JSX text and for text in user-visible attributes.
