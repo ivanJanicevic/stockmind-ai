@@ -103,7 +103,7 @@ export function TotpEnrol() {
     setFailed(false);
     const { data, error } = await authClient.twoFactor.enable({});
     setBusy(false);
-    if (error || !data) setFailed(true);
+    if (error || !data || data.method !== 'totp') setFailed(true);
     else setEnrolment({ totpURI: data.totpURI, backupCodes: data.backupCodes });
   };
 

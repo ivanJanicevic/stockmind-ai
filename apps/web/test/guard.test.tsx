@@ -104,7 +104,7 @@ describe('MFA verification in this session', () => {
     let meCalls = 0;
     const fetchMock = vi.fn(async (path: string) => {
       if (path === '/api/companies') return reply({ status: 403, body: { error: 'mfa_verification_required' } });
-      meCalls += 1;
+      if (path === '/api/me') meCalls += 1;
       // The first /api/me was stale (verified); the reload is not.
       return reply({ status: 200, body: me([bookkeeper], { required: true, enrolled: true, verified: meCalls === 1 }) });
     });

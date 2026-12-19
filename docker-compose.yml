@@ -39,7 +39,8 @@ services:
       - miniodata:/data
 
   minio-init:
-    image: minio/mc
+    # minio/mc is no longer on Docker Hub; the server image ships mc.
+    image: minio/minio
     depends_on:
       - minio
     environment:
