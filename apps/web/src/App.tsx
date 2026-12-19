@@ -6,6 +6,7 @@ import { AppLayout } from './layout/AppLayout';
 import { PublicLayout } from './layout/PublicLayout';
 import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
+import { OwnerHome } from './owner/OwnerHome';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
@@ -41,7 +42,7 @@ export function AppRoutes() {
             <Route path={ROUTES.caseDetail} element={<Placeholder titleKey="page.case" task="E11-T3" />} />
             <Route path={ROUTES.masterData} element={<Placeholder titleKey="nav.masterData" task="E11-T4" />} />
             <Route path={ROUTES.monthEnd} element={<Placeholder titleKey="nav.monthEnd" task="E11-T5" />} />
-            <Route path={ROUTES.ownerHome} element={<Placeholder titleKey="nav.ownerHome" task="E12-T1" />} />
+            <Route path={ROUTES.ownerHome} element={<OwnerHome />} />
             <Route path={ROUTES.approvals} element={<Placeholder titleKey="nav.approvals" task="E12-T2" />} />
             <Route path={ROUTES.receive} element={<Placeholder titleKey="nav.receive" task="E12-T4" />} />
             <Route path="*" element={<NotFound />} />

@@ -1,15 +1,24 @@
-// Minimal service worker: caches the app shell only (index.html, the hashed
-// build assets, manifest and icon). API responses are never cached: data
-// always needs a connection, and the app shows a "you're offline" banner.
-// E12-T1 extends this (install prompt, push).
-const CACHE = 'stockmind-shell-v1';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+// Service worker: caches the app shell only (index.html, the hashed build
+// assets, manifest and icons), so the installed app opens offline (E12-T1).
+// API responses are never cached: data always needs a connection, and the
+// app shows a "you're offline" banner. The install prompt is handled in the
+// page (src/owner/install.ts); push is E12-T3.
+const CACHE = 'stockmind-shell-v2';
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
+
+// The build assets index.html loads, so the first offline start already has
+// them, not only after a second visit.
+const shellAssets = () =>
+  fetch('/index.html', { cache: 'no-cache' })
+    .then((response) => response.text())
+    .then((html) => [...new Set(html.match(/\/assets\/[^"'\s>]+/g) || [])])
+    .catch(() => []);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
+      .then((cache) => shellAssets().then((assets) => cache.addAll([...SHELL, ...assets])))
       .then(() => self.skipWaiting())
   );
 });
