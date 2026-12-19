@@ -14,6 +14,7 @@ import type { Config } from './config.js';
 import { localeFrom, type Locale, type Mailer } from './mailer.js';
 import { authMiddleware, type ApiEnv } from './middleware.js';
 import { actorOf } from './permissions.js';
+import { approvalRoutes } from './routes/approvals.js';
 
 export interface AppDeps {
   config: Config;
@@ -74,6 +75,8 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
     c.header('Cache-Control', 'no-store');
     return c.json({ companies });
   });
+
+  app.route('/', approvalRoutes({ ...deps, auth }));
 
   return { app, auth };
 }

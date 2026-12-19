@@ -8,7 +8,7 @@ import pg from 'pg';
 
 export interface AuthDatabase {
   app_user: { id: string; email: string; disabled_at: Date | null };
-  session: { id: string; token: string; user_id: string; mfa_verified_at: Date | null };
+  session: { id: string; token: string; user_id: string; mfa_verified_at: Date | null; created_at: Date };
 }
 
 export type AuthDb = Kysely<AuthDatabase>;

@@ -4,6 +4,7 @@
 import { serve } from '@hono/node-server';
 
 import { createDb } from '../../../packages/db/src/client.js';
+import { startBoss, stopBoss } from '../../worker/src/boss.js';
 import { createApp } from './app.js';
 import { createAuthDb } from './authDb.js';
 import { loadConfig } from './config.js';
@@ -12,6 +13,8 @@ import { smtpMailer } from './mailer.js';
 const config = loadConfig();
 const appDb = createDb(config.databaseUrl);
 const authDb = createAuthDb(config.databaseAuthUrl);
+// Approvals send case.decide in the request's transaction (routes/approvals.ts).
+await startBoss({ connectionString: config.databaseUrl, supervise: false, schedule: false });
 const { app } = createApp({ config, appDb, authDb, mailer: smtpMailer(config.smtp) });
 
 const server = serve({ fetch: app.fetch, port: config.port }, ({ port }) => {
@@ -20,6 +23,7 @@ const server = serve({ fetch: app.fetch, port: config.port }, ({ port }) => {
 
 async function shutdown(): Promise<void> {
   server.close();
+  await stopBoss({ graceful: true, timeout: 10_000 });
   await Promise.all([appDb.destroy(), authDb.destroy()]);
 }
 process.once('SIGINT', () => void shutdown());
