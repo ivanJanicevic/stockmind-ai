@@ -30,7 +30,11 @@ export class UnauthorizedError extends Error {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  // body: the JSON error body, when there is one (e.g. field problems).
+  constructor(
+    readonly status: number,
+    readonly body: unknown = null
+  ) {
     super(`API request failed with ${status}`);
   }
 }
@@ -70,11 +74,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     onUnauthorized?.();
     throw new UnauthorizedError();
   }
-  if (response.status === 403) {
+  if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-    if (typeof body?.error === 'string' && MFA_ERRORS.has(body.error)) onMfaRequired?.();
+    if (response.status === 403 && typeof body?.error === 'string' && MFA_ERRORS.has(body.error)) onMfaRequired?.();
+    throw new ApiError(response.status, body);
   }
-  if (!response.ok) throw new ApiError(response.status);
   return (await response.json()) as T;
 }
 

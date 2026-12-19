@@ -14,6 +14,8 @@ export const ROUTES = {
   ownerHome: '/home',
   approvals: '/approvals',
   receive: '/receive',
+  onboardingNew: '/onboarding/new',
+  onboarding: '/onboarding/:companyId',
   signIn: '/sign-in',
   magicLink: '/auth/magic-link',
   totpVerify: '/auth/totp',

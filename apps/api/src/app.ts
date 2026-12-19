@@ -14,6 +14,7 @@ import type { Config } from './config.js';
 import { localeFrom, type Locale, type Mailer } from './mailer.js';
 import { authMiddleware, type ApiEnv } from './middleware.js';
 import { actorOf } from './permissions.js';
+import { companyRoutes } from './routes/companies.js';
 
 export interface AppDeps {
   config: Config;
@@ -74,6 +75,9 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
     c.header('Cache-Control', 'no-store');
     return c.json({ companies });
   });
+
+  // Company onboarding (E07-T1, routes/companies.ts).
+  app.route('/api/companies', companyRoutes(authMiddleware({ ...deps, auth }, { tenant: true })));
 
   return { app, auth };
 }

@@ -7,6 +7,7 @@ import { PublicLayout } from './layout/PublicLayout';
 import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
+import { OnboardingWizard } from './pages/onboarding/OnboardingWizard';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
 import { TotpEnrol, TotpVerify } from './pages/Totp';
@@ -44,6 +45,8 @@ export function AppRoutes() {
             <Route path={ROUTES.ownerHome} element={<Placeholder titleKey="nav.ownerHome" task="E12-T1" />} />
             <Route path={ROUTES.approvals} element={<Placeholder titleKey="nav.approvals" task="E12-T2" />} />
             <Route path={ROUTES.receive} element={<Placeholder titleKey="nav.receive" task="E12-T4" />} />
+            <Route path={ROUTES.onboardingNew} element={<OnboardingWizard />} />
+            <Route path={ROUTES.onboarding} element={<OnboardingWizard />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Route>
