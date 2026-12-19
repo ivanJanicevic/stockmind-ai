@@ -11,8 +11,8 @@
 // app_user (the answer is the same for any address, so it doesn't reveal who
 // has an account), the plugin's disableSignUp refuses unknown emails at
 // verification, and Google sign-in has disableSignUp, so it only links to an
-// existing user with the same verified email. Invitations (E04-T3) will create
-// the users.
+// existing user with the same verified email. Invitations create the users
+// (E04-T3, routes/invitations.ts).
 //
 // MFA: the two-factor plugin challenges only password sign-ins (its after
 // hook matches /sign-in/email, /sign-in/username and /sign-in/phone-number),

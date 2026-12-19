@@ -70,7 +70,7 @@ describe('route guard', () => {
     mockApiMe(200, me([bookkeeper], ENROLLED));
     renderAt('/');
     expect(await screen.findByRole('heading', { name: sr('nav.inbox') })).toBeTruthy();
-    expect(menuLabels()).toEqual([sr('nav.inbox'), sr('nav.masterData'), sr('nav.monthEnd')]);
+    expect(menuLabels()).toEqual([sr('nav.inbox'), sr('nav.masterData'), sr('nav.monthEnd'), sr('nav.team')]);
   });
 
   it('lands a receiver straight on receiving, with no other menu items', async () => {

@@ -16,6 +16,8 @@ export const ROUTES = {
   receive: '/receive',
   onboardingNew: '/onboarding/new',
   onboarding: '/onboarding/:companyId',
+  team: '/team',
+  invite: '/invite/:token',
   signIn: '/sign-in',
   magicLink: '/auth/magic-link',
   totpVerify: '/auth/totp',
@@ -28,11 +30,13 @@ const monthEnd: MenuItem = { path: ROUTES.monthEnd, label: 'nav.monthEnd' };
 const ownerHome: MenuItem = { path: ROUTES.ownerHome, label: 'nav.ownerHome' };
 const approvals: MenuItem = { path: ROUTES.approvals, label: 'nav.approvals' };
 const receive: MenuItem = { path: ROUTES.receive, label: 'nav.receive' };
+// Invitations (E04-T3): the roles that may invite someone.
+const team: MenuItem = { path: ROUTES.team, label: 'nav.team' };
 
 const MENUS: Record<string, MenuItem[]> = {
-  agency_admin: [inbox, masterData, monthEnd],
-  bookkeeper: [inbox, masterData, monthEnd],
-  client_owner: [ownerHome, approvals],
+  agency_admin: [inbox, masterData, monthEnd, team],
+  bookkeeper: [inbox, masterData, monthEnd, team],
+  client_owner: [ownerHome, approvals, team],
   client_approver: [ownerHome, approvals],
   client_viewer: [ownerHome],
   // Café staff see only the receiving flow and land straight on it.

@@ -29,7 +29,7 @@ const EXCEPTION_SCHEMAS: Record<string, string> = {
 // Tables with row-level security but no org_id, so not the tenant policy.
 const MEMBERSHIP_TABLES: Record<string, string> = {
   'public.app_user':
-    'global: a user can belong to several organizations, so it has no org_id; stockmind_app may only read the users with a membership in the current organization (0010), stockmind_auth may read every user and update only the better-auth columns (E04-T1), and users are created as support until E04-T3',
+    'global: a user can belong to several organizations, so it has no org_id; stockmind_app may only read the users with a membership in the current organization (0010), stockmind_auth may read every user and update only the better-auth columns (E04-T1), and insert only the invitee of a pending invitation whose token hash is in app.invite_token_hash (E04-T3)',
 };
 // The only policies besides the tenant filter on tenant tables: SELECT for
 // stockmind_auth on the rows of the user it is resolving (app.auth_user_id),
@@ -44,6 +44,16 @@ const AUTH_POLICIES: Record<string, string> = {
   'public.location': 'the names of the locations the user is a member of',
 };
 const AUTH_POLICY = 'auth_own_membership';
+// SELECT for stockmind_auth on the invitation whose token hash is in
+// app.invite_token_hash, and on the names it points at, so an invite link
+// works before the invitee has an account (E04-T3).
+const INVITE_POLICIES: Record<string, string> = {
+  'public.invitation': 'the one invitation of the token in the link',
+  'public.organization': 'the name of the organization the invitation is for',
+  'public.company': 'the name of the company the invitation is for',
+  'public.location': 'the name of the location the invitation is for',
+};
+const INVITE_POLICY = 'auth_invite_token';
 
 // The policy expression, normalised so the comparison doesn't depend on how
 // Postgres deparses it: `(org_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)`.
@@ -88,8 +98,11 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       // The auth policy, where listed: SELECT only, for stockmind_auth only.
       const isAuth = (p: (typeof own)[number]) => name in AUTH_POLICIES && p.name === AUTH_POLICY && p.cmd === 'SELECT' && p.roles === 'stockmind_auth' && p.with_check === null;
       if (name in AUTH_POLICIES && !own.some(isAuth)) problems.push(`${name}: the ${AUTH_POLICY} policy (SELECT, stockmind_auth only) is missing`);
+      const isInvite = (p: (typeof own)[number]) =>
+        name in INVITE_POLICIES && p.name === INVITE_POLICY && p.cmd === 'SELECT' && p.roles === 'stockmind_auth' && p.with_check === null && (p.qual ?? '').includes('app.invite_token_hash');
+      if (name in INVITE_POLICIES && !own.some(isInvite)) problems.push(`${name}: the ${INVITE_POLICY} policy (SELECT, stockmind_auth only) is missing`);
       // Permissive policies are OR-ed: any other one would widen what a tenant sees.
-      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p) && !isAuth(p))) {
+      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p) && !isAuth(p) && !isInvite(p))) {
         problems.push(`${name}: policy ${p.name} (${p.cmd}) is not the tenant filter: using ${p.qual ?? '-'}, with check ${p.with_check ?? '-'}`);
       }
     }
@@ -117,7 +130,7 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       assert.ok(!tenant.has(name), `${name} has org_id now: remove the exception, it needs the tenant policy`);
     }
     for (const reason of Object.values(EXCEPTION_SCHEMAS)) assert.ok(reason.trim().length > 0);
-    for (const reason of Object.values(AUTH_POLICIES)) assert.ok(reason.trim().length > 0);
+    for (const reason of Object.values({ ...AUTH_POLICIES, ...INVITE_POLICIES })) assert.ok(reason.trim().length > 0);
   });
 
   test('the auth tables: no grant to stockmind_app or stockmind_support, full DML for stockmind_auth', async () => {
@@ -143,11 +156,13 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       select policyname as name, permissive, array_to_string(roles, ',') as roles, cmd, qual, with_check
       from pg_policies where schemaname = 'public' and tablename = 'app_user' order by policyname`.execute(t.admin);
     // The login lookup (E04-T1): stockmind_auth reads and updates any user;
-    // its column grants limit the update to the better-auth columns.
+    // its column grants limit the update to the better-auth columns. It
+    // inserts only an invitee (E04-T3), email and display name only.
     const auth = all.filter((p) => p.roles === 'stockmind_auth');
     assert.deepEqual(
       auth.map((p) => ({ name: p.name, cmd: p.cmd })),
       [
+        { name: 'auth_invited_user', cmd: 'INSERT' },
         { name: 'auth_login_read', cmd: 'SELECT' },
         { name: 'auth_login_update', cmd: 'UPDATE' },
       ]
@@ -163,7 +178,8 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
     }
     assert.equal(qual.split(normalise("nullif(current_setting('app.org_id', true), '')::uuid")).length - 1, 3, 'each membership is filtered on app.org_id');
 
-    // Users and organizations are created as support until E04.
+    // The app role creates no users (invitations go through stockmind_auth)
+    // and no organizations.
     const { rows: grants } = await sql<Record<string, boolean>>`
       select has_table_privilege('stockmind_app', 'public.app_user', 'SELECT') as app_user_select,
         has_table_privilege('stockmind_app', 'public.app_user', 'INSERT') as app_user_insert,
@@ -177,8 +193,24 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
         has_table_privilege('stockmind_auth', 'public.app_user', 'DELETE') as app_user_delete,
         has_column_privilege('stockmind_auth', 'public.app_user', 'two_factor_enabled', 'UPDATE') as two_factor_enabled_update,
         has_column_privilege('stockmind_auth', 'public.app_user', 'email', 'UPDATE') as email_update,
-        has_column_privilege('stockmind_auth', 'public.app_user', 'disabled_at', 'UPDATE') as disabled_at_update`.execute(t.admin);
-    assert.deepEqual(authGrants, [{ app_user_insert: false, app_user_delete: false, two_factor_enabled_update: true, email_update: false, disabled_at_update: false }]);
+        has_column_privilege('stockmind_auth', 'public.app_user', 'disabled_at', 'UPDATE') as disabled_at_update,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'email', 'INSERT') as email_insert,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'display_name', 'INSERT') as display_name_insert,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'disabled_at', 'INSERT') as disabled_at_insert,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'id', 'INSERT') as id_insert`.execute(t.admin);
+    assert.deepEqual(authGrants, [
+      {
+        app_user_insert: false,
+        app_user_delete: false,
+        two_factor_enabled_update: true,
+        email_update: false,
+        disabled_at_update: false,
+        email_insert: true,
+        display_name_insert: true,
+        disabled_at_insert: false,
+        id_insert: false,
+      },
+    ]);
   });
 
   test('stockmind_app and stockmind_auth do not bypass row-level security and own no table', async () => {

@@ -16,7 +16,9 @@
 //
 // Rows are written in the transaction's tenant (org_id = app.org_id); the
 // composite foreign keys refuse a company or location of another
-// organization. Removing a member doesn't end their sessions yet (E04-T3).
+// organization. Removing a member ends their sessions in the API
+// (POST /api/memberships/remove, apps/api/src/routes/invitations.ts): the
+// session table belongs to the auth role.
 
 import { sql } from 'kysely';
 

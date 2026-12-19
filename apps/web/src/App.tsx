@@ -8,11 +8,13 @@ import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
 import { InboxPage } from './pages/Inbox';
 import { OwnerHome } from './owner/OwnerHome';
+import { InviteLanding } from './pages/InviteLanding';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
 import { OnboardingWizard } from './pages/onboarding/OnboardingWizard';
 import { MasterData } from './pages/masterData/MasterData';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
+import { Team } from './pages/Team';
 import { TotpEnrol, TotpVerify } from './pages/Totp';
 import { RequireSession } from './session/RequireSession';
 import { SessionProvider } from './session/SessionProvider';
@@ -32,6 +34,7 @@ export function AppRoutes() {
         <Route element={<PublicLayout />}>
           <Route path={ROUTES.signIn} element={<SignIn />} />
           <Route path={ROUTES.magicLink} element={<MagicLinkLanding />} />
+          <Route path={ROUTES.invite} element={<InviteLanding />} />
           <Route path={ROUTES.totpVerify} element={<TotpVerify />} />
           <Route element={<RequireSession enrolment />}>
             <Route path={ROUTES.totpEnrol} element={<TotpEnrol />} />
@@ -50,6 +53,7 @@ export function AppRoutes() {
             <Route path={ROUTES.receive} element={<Placeholder titleKey="nav.receive" task="E12-T4" />} />
             <Route path={ROUTES.onboardingNew} element={<OnboardingWizard />} />
             <Route path={ROUTES.onboarding} element={<OnboardingWizard />} />
+            <Route path={ROUTES.team} element={<Team />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Route>
