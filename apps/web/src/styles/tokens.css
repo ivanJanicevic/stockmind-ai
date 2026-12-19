@@ -1,0 +1,141 @@
+/* Design tokens. Components use only these variables, so the dark theme is
+   just another set of values. Text colours meet WCAG AA (4.5:1) on their
+   backgrounds; borders and focus rings meet 3:1 for non-text contrast.
+   Fonts: the system stack, so nothing is loaded from a CDN and the PWA
+   bundle stays small. */
+
+:root {
+  color-scheme: light;
+
+  /* Colours */
+  --color-bg: #f7f8f7;
+  --color-surface: #ffffff;
+  --color-surface-2: #eef1ef;
+  --color-border: #8a9690;
+  --color-border-subtle: #d5dcd8;
+  --color-text: #14201b;
+  --color-text-muted: #4a5752;
+  --color-primary: #1d6b52;
+  --color-primary-hover: #155440;
+  --color-on-primary: #ffffff;
+  --color-danger: #b42318;
+  --color-danger-hover: #912018;
+  --color-on-danger: #ffffff;
+  --color-focus: #1a56db;
+  --color-overlay: rgb(10 16 14 / 0.5);
+
+  /* Status colours (badges and banners): text on its own background */
+  --color-success-bg: #e3f4ec;
+  --color-success-text: #14553d;
+  --color-warning-bg: #fdf1d6;
+  --color-warning-text: #6b4a00;
+  --color-danger-bg: #fde4e1;
+  --color-danger-text: #9b1c13;
+  --color-info-bg: #e1ecfb;
+  --color-info-text: #1d4f91;
+  --color-neutral-bg: #eceeed;
+  --color-neutral-text: #3d4743;
+
+  /* Spacing (4 px grid) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+
+  /* Type scale */
+  --font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-family-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: 1.375rem;
+  --font-size-2xl: 1.75rem;
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.5;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 650;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgb(10 16 14 / 0.08), 0 1px 3px rgb(10 16 14 / 0.06);
+  --shadow-2: 0 12px 32px rgb(10 16 14 / 0.18);
+
+  --focus-ring: 0 0 0 3px var(--color-focus);
+  --control-height: 2.75rem; /* 44 px touch target */
+  --content-width: 72rem;
+}
+
+/* Dark theme: follows the system unless the user picked light, or when the
+   user picked dark. The two blocks must stay identical. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --color-bg: #0d1211;
+    --color-surface: #161c1b;
+    --color-surface-2: #1f2725;
+    --color-border: #6f7d77;
+    --color-border-subtle: #2e3835;
+    --color-text: #eef3f1;
+    --color-text-muted: #a9b5b0;
+    --color-primary: #3ecf9b;
+    --color-primary-hover: #6edcb4;
+    --color-on-primary: #04140d;
+    --color-danger: #f2766b;
+    --color-danger-hover: #f59a91;
+    --color-on-danger: #1d0503;
+    --color-focus: #8ab4ff;
+    --color-overlay: rgb(0 0 0 / 0.6);
+    --color-success-bg: #12352a;
+    --color-success-text: #8be3c0;
+    --color-warning-bg: #3a2e10;
+    --color-warning-text: #f5d27a;
+    --color-danger-bg: #3d1714;
+    --color-danger-text: #ffb4ab;
+    --color-info-bg: #13284a;
+    --color-info-text: #a8c8ff;
+    --color-neutral-bg: #262e2c;
+    --color-neutral-text: #cfd8d4;
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 12px 32px rgb(0 0 0 / 0.5);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: #0d1211;
+  --color-surface: #161c1b;
+  --color-surface-2: #1f2725;
+  --color-border: #6f7d77;
+  --color-border-subtle: #2e3835;
+  --color-text: #eef3f1;
+  --color-text-muted: #a9b5b0;
+  --color-primary: #3ecf9b;
+  --color-primary-hover: #6edcb4;
+  --color-on-primary: #04140d;
+  --color-danger: #f2766b;
+  --color-danger-hover: #f59a91;
+  --color-on-danger: #1d0503;
+  --color-focus: #8ab4ff;
+  --color-overlay: rgb(0 0 0 / 0.6);
+  --color-success-bg: #12352a;
+  --color-success-text: #8be3c0;
+  --color-warning-bg: #3a2e10;
+  --color-warning-text: #f5d27a;
+  --color-danger-bg: #3d1714;
+  --color-danger-text: #ffb4ab;
+  --color-info-bg: #13284a;
+  --color-info-text: #a8c8ff;
+  --color-neutral-bg: #262e2c;
+  --color-neutral-text: #cfd8d4;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 12px 32px rgb(0 0 0 / 0.5);
+}
