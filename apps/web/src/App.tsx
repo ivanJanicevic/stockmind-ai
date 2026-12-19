@@ -6,6 +6,7 @@ import { AppLayout } from './layout/AppLayout';
 import { PublicLayout } from './layout/PublicLayout';
 import { RootLayout } from './layout/RootLayout';
 import { ROUTES } from './nav/menu';
+import { InboxPage } from './pages/Inbox';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
@@ -37,7 +38,7 @@ export function AppRoutes() {
         <Route element={<RequireSession />}>
           <Route element={<AppLayout />}>
             <Route index element={<HomeRedirect />} />
-            <Route path={ROUTES.inbox} element={<Placeholder titleKey="nav.inbox" task="E11-T2" />} />
+            <Route path={ROUTES.inbox} element={<InboxPage />} />
             <Route path={ROUTES.caseDetail} element={<Placeholder titleKey="page.case" task="E11-T3" />} />
             <Route path={ROUTES.masterData} element={<Placeholder titleKey="nav.masterData" task="E11-T4" />} />
             <Route path={ROUTES.monthEnd} element={<Placeholder titleKey="nav.monthEnd" task="E11-T5" />} />

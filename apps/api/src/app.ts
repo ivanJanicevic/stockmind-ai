@@ -14,6 +14,7 @@ import type { Config } from './config.js';
 import { localeFrom, type Locale, type Mailer } from './mailer.js';
 import { authMiddleware, type ApiEnv } from './middleware.js';
 import { actorOf } from './permissions.js';
+import { inboxHandler } from './routes/inbox.js';
 
 export interface AppDeps {
   config: Config;
@@ -74,6 +75,9 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
     c.header('Cache-Control', 'no-store');
     return c.json({ companies });
   });
+
+  // The cross-company inbox (E11-T2, routes/inbox.ts).
+  app.get('/api/inbox', authMiddleware({ ...deps, auth }, { tenant: true }), inboxHandler);
 
   return { app, auth };
 }
