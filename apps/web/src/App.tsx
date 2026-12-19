@@ -10,6 +10,7 @@ import { InboxPage } from './pages/Inbox';
 import { OwnerHome } from './owner/OwnerHome';
 import { MagicLinkLanding } from './pages/MagicLinkLanding';
 import { OnboardingWizard } from './pages/onboarding/OnboardingWizard';
+import { MasterData } from './pages/masterData/MasterData';
 import { HomeRedirect, NotFound, Placeholder } from './pages/Placeholder';
 import { SignIn } from './pages/SignIn';
 import { TotpEnrol, TotpVerify } from './pages/Totp';
@@ -42,7 +43,7 @@ export function AppRoutes() {
             <Route index element={<HomeRedirect />} />
             <Route path={ROUTES.inbox} element={<InboxPage />} />
             <Route path={ROUTES.caseDetail} element={<Placeholder titleKey="page.case" task="E11-T3" />} />
-            <Route path={ROUTES.masterData} element={<Placeholder titleKey="nav.masterData" task="E11-T4" />} />
+            <Route path={ROUTES.masterData} element={<MasterData />} />
             <Route path={ROUTES.monthEnd} element={<Placeholder titleKey="nav.monthEnd" task="E11-T5" />} />
             <Route path={ROUTES.ownerHome} element={<OwnerHome />} />
             <Route path={ROUTES.approvals} element={<Placeholder titleKey="nav.approvals" task="E12-T2" />} />

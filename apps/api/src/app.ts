@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 
 import type { Db } from '../../../packages/db/src/client.js';
+import type { Storage } from '../../../packages/db/src/storage/s3.js';
 import { covers } from '../../../packages/domain/src/access.js';
 import { createAuth, type Auth } from './auth.js';
 import type { AuthDb, Membership } from './authDb.js';
@@ -18,12 +19,14 @@ import { approvalRoutes } from './routes/approvals.js';
 import { inboxHandler } from './routes/inbox.js';
 import { companyRoutes } from './routes/companies.js';
 import { ownerRoutes } from './routes/owner.js';
+import { masterDataRoutes } from './routes/masterData.js';
 
 export interface AppDeps {
   config: Config;
   authDb: AuthDb;
   appDb: Db;
   mailer: Mailer;
+  storage?: Storage; // uploaded documents (E11-T4 price lists); the shared S3 client by default
 }
 
 export interface Me {
@@ -85,6 +88,8 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   // Company onboarding (E07-T1, routes/companies.ts).
   app.route('/api/companies', companyRoutes(authMiddleware({ ...deps, auth }, { tenant: true })));
   app.route('/', ownerRoutes({ ...deps, auth }));
+  // E11-T4: suppliers, bank accounts, price lists, items and mapping.
+  app.route('/', masterDataRoutes({ ...deps, auth }));
 
   return { app, auth };
 }

@@ -14,6 +14,8 @@ const config = loadConfig();
 const appDb = createDb(config.databaseUrl);
 const authDb = createAuthDb(config.databaseAuthUrl);
 // Approvals send case.decide in the request's transaction (routes/approvals.ts).
+// Confirming a bank account or changing a price list sends re-match jobs
+// (E11-T4); the API only sends, the worker runs them.
 await startBoss({ connectionString: config.databaseUrl, supervise: false, schedule: false });
 const { app } = createApp({ config, appDb, authDb, mailer: smtpMailer(config.smtp) });
 
