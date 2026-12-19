@@ -15,15 +15,35 @@ import { createTestDatabase, SKIP_WITHOUT_DB, tenantTables, type TestDatabase } 
 const EXCEPTION_TABLES: Record<string, string> = {
   'public.kysely_migration': "the Kysely Migrator's bookkeeping, created and owned by the admin login; no tenant data and no grant to stockmind_app",
   'public.kysely_migration_lock': "the Kysely Migrator's lock row, created and owned by the admin login; no tenant data and no grant to stockmind_app",
+  // better-auth's tables (E04-T1): a login happens before any organization is
+  // known, so they have no org_id. Only stockmind_auth has grants on them.
+  'public.session': 'better-auth sessions of a user across organizations; only stockmind_auth may read or write them (session tokens never reach the app role)',
+  'public.account': "a user's linked Google identity (OAuth tokens encrypted); only stockmind_auth may read or write it",
+  'public.verification': 'magic-link tokens (stored hashed) and two-factor challenges, issued before an organization is known; only stockmind_auth may read or write them',
+  'public.two_factor': "a user's encrypted TOTP secret and backup codes; only stockmind_auth may read or write them",
 };
+const AUTH_TABLES = ['public.session', 'public.account', 'public.verification', 'public.two_factor'];
 const EXCEPTION_SCHEMAS: Record<string, string> = {
   pgboss: "pg-boss's own tables (the job queue); job payloads carry ids only and every handler runs its queries in withTenant (plan E03, Risks)",
 };
 // Tables with row-level security but no org_id, so not the tenant policy.
 const MEMBERSHIP_TABLES: Record<string, string> = {
   'public.app_user':
-    'global: a user can belong to several organizations, so it has no org_id; stockmind_app may only read the users with a membership in the current organization (0010), and users are created as support until E04',
+    'global: a user can belong to several organizations, so it has no org_id; stockmind_app may only read the users with a membership in the current organization (0010), stockmind_auth may read every user and update only the better-auth columns (E04-T1), and users are created as support until E04-T3',
 };
+// The only policies besides the tenant filter on tenant tables: SELECT for
+// stockmind_auth on the rows of the user it is resolving (app.auth_user_id),
+// so GET /api/me can list a user's memberships across organizations and the
+// API can tell who must use MFA (E04-T1). They don't apply to stockmind_app.
+const AUTH_POLICIES: Record<string, string> = {
+  'public.org_membership': "the user's own org memberships (role decides the MFA requirement)",
+  'public.company_membership': "the user's own company memberships",
+  'public.location_membership': "the user's own location memberships",
+  'public.organization': 'the names of the organizations the user is a member of',
+  'public.company': 'the names of the companies the user is a member of',
+  'public.location': 'the names of the locations the user is a member of',
+};
+const AUTH_POLICY = 'auth_own_membership';
 
 // The policy expression, normalised so the comparison doesn't depend on how
 // Postgres deparses it: `(org_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)`.
@@ -65,8 +85,11 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       if (!own.some((p) => p.permissive === 'PERMISSIVE' && p.cmd === 'ALL' && p.roles === 'public' && isTenant(p))) {
         problems.push(`${name}: no permissive policy for ALL commands filtering on ${column} = app.org_id`);
       }
+      // The auth policy, where listed: SELECT only, for stockmind_auth only.
+      const isAuth = (p: (typeof own)[number]) => name in AUTH_POLICIES && p.name === AUTH_POLICY && p.cmd === 'SELECT' && p.roles === 'stockmind_auth' && p.with_check === null;
+      if (name in AUTH_POLICIES && !own.some(isAuth)) problems.push(`${name}: the ${AUTH_POLICY} policy (SELECT, stockmind_auth only) is missing`);
       // Permissive policies are OR-ed: any other one would widen what a tenant sees.
-      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p))) {
+      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p) && !isAuth(p))) {
         problems.push(`${name}: policy ${p.name} (${p.cmd}) is not the tenant filter: using ${p.qual ?? '-'}, with check ${p.with_check ?? '-'}`);
       }
     }
@@ -94,17 +117,43 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       assert.ok(!tenant.has(name), `${name} has org_id now: remove the exception, it needs the tenant policy`);
     }
     for (const reason of Object.values(EXCEPTION_SCHEMAS)) assert.ok(reason.trim().length > 0);
+    for (const reason of Object.values(AUTH_POLICIES)) assert.ok(reason.trim().length > 0);
   });
 
-  test('app_user: ENABLE + FORCE row-level security, one SELECT policy on memberships in app.org_id, and stockmind_app may only read it', async () => {
+  test('the auth tables: no grant to stockmind_app or stockmind_support, full DML for stockmind_auth', async () => {
+    const problems: string[] = [];
+    for (const table of AUTH_TABLES) {
+      const { rows } = await sql<{ role: string; privilege: string; has: boolean }>`
+        select r.role, p.privilege, has_table_privilege(r.role, ${table}, p.privilege) as has
+        from (values ('stockmind_app'), ('stockmind_support'), ('stockmind_auth')) r (role)
+        cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) p (privilege)`.execute(t.admin);
+      for (const r of rows) {
+        if (r.has !== (r.role === 'stockmind_auth')) problems.push(`${table}: ${r.role} ${r.has ? 'has' : 'lacks'} ${r.privilege}`);
+      }
+    }
+    assert.deepEqual(problems, []);
+  });
+
+  test('app_user: ENABLE + FORCE row-level security, one SELECT policy on memberships in app.org_id plus the stockmind_auth login policies, and stockmind_app may only read it', async () => {
     const flag = await sql<{ enabled: boolean; forced: boolean }>`
       select relrowsecurity as enabled, relforcerowsecurity as forced from pg_class where oid = 'public.app_user'::regclass`.execute(t.admin);
     assert.deepEqual(flag.rows, [{ enabled: true, forced: true }]);
 
-    const { rows: policies } = await sql<{ permissive: string; roles: string; cmd: string; qual: string | null; with_check: string | null }>`
-      select permissive, array_to_string(roles, ',') as roles, cmd, qual, with_check
-      from pg_policies where schemaname = 'public' and tablename = 'app_user'`.execute(t.admin);
-    assert.equal(policies.length, 1, 'only the membership policy');
+    const { rows: all } = await sql<{ name: string; permissive: string; roles: string; cmd: string; qual: string | null; with_check: string | null }>`
+      select policyname as name, permissive, array_to_string(roles, ',') as roles, cmd, qual, with_check
+      from pg_policies where schemaname = 'public' and tablename = 'app_user' order by policyname`.execute(t.admin);
+    // The login lookup (E04-T1): stockmind_auth reads and updates any user;
+    // its column grants limit the update to the better-auth columns.
+    const auth = all.filter((p) => p.roles === 'stockmind_auth');
+    assert.deepEqual(
+      auth.map((p) => ({ name: p.name, cmd: p.cmd })),
+      [
+        { name: 'auth_login_read', cmd: 'SELECT' },
+        { name: 'auth_login_update', cmd: 'UPDATE' },
+      ]
+    );
+    const policies = all.filter((p) => p.roles !== 'stockmind_auth');
+    assert.equal(policies.length, 1, 'only the membership policy applies to the other roles');
     const [p] = policies;
     assert.ok(p);
     assert.deepEqual({ permissive: p.permissive, roles: p.roles, cmd: p.cmd, with_check: p.with_check }, { permissive: 'PERMISSIVE', roles: 'public', cmd: 'SELECT', with_check: null });
@@ -122,19 +171,30 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
         has_table_privilege('stockmind_app', 'public.app_user', 'DELETE') as app_user_delete,
         has_table_privilege('stockmind_app', 'public.organization', 'INSERT') as organization_insert`.execute(t.admin);
     assert.deepEqual(grants, [{ app_user_select: true, app_user_insert: false, app_user_update: false, app_user_delete: false, organization_insert: false }]);
+
+    const { rows: authGrants } = await sql<Record<string, boolean>>`
+      select has_table_privilege('stockmind_auth', 'public.app_user', 'INSERT') as app_user_insert,
+        has_table_privilege('stockmind_auth', 'public.app_user', 'DELETE') as app_user_delete,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'two_factor_enabled', 'UPDATE') as two_factor_enabled_update,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'email', 'UPDATE') as email_update,
+        has_column_privilege('stockmind_auth', 'public.app_user', 'disabled_at', 'UPDATE') as disabled_at_update`.execute(t.admin);
+    assert.deepEqual(authGrants, [{ app_user_insert: false, app_user_delete: false, two_factor_enabled_update: true, email_update: false, disabled_at_update: false }]);
   });
 
-  test('stockmind_app does not bypass row-level security and owns no table', async () => {
-    const role = await sql<{ super: boolean; bypass: boolean }>`
-      select rolsuper as super, rolbypassrls as bypass from pg_roles where rolname = 'stockmind_app'`.execute(t.admin);
-    assert.deepEqual(role.rows, [{ super: false, bypass: false }]);
+  test('stockmind_app and stockmind_auth do not bypass row-level security and own no table', async () => {
+    const role = await sql<{ name: string; super: boolean; bypass: boolean }>`
+      select rolname as name, rolsuper as super, rolbypassrls as bypass from pg_roles where rolname in ('stockmind_app', 'stockmind_auth') order by 1`.execute(t.admin);
+    assert.deepEqual(role.rows, [
+      { name: 'stockmind_app', super: false, bypass: false },
+      { name: 'stockmind_auth', super: false, bypass: false },
+    ]);
 
     // An owner is exempt from row-level security unless it is forced, and can
     // turn it off; the app role must own nothing.
     const owned = await sql<{ name: string }>`
       select n.nspname || '.' || c.relname as name
       from pg_class c join pg_namespace n on n.oid = c.relnamespace
-      where c.relowner = (select oid from pg_roles where rolname = 'stockmind_app')
+      where c.relowner in (select oid from pg_roles where rolname in ('stockmind_app', 'stockmind_auth'))
       order by 1`.execute(t.admin);
     assert.deepEqual(owned.rows, []);
   });

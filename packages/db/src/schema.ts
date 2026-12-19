@@ -101,12 +101,18 @@ export interface OrganizationTable {
   created_at: CreatedAt;
 }
 
+// The auth columns (email_verified … two_factor_enabled) are written by
+// better-auth through stockmind_auth (20261219_e04t1_auth); email is lowercase.
 export interface AppUserTable {
   id: Id;
   email: string;
   display_name: string;
   created_at: CreatedAt;
   disabled_at: InstantOrNull;
+  email_verified: Defaulted<boolean>;
+  image: Nullable<string>;
+  updated_at: CreatedAt;
+  two_factor_enabled: Defaulted<boolean>;
 }
 
 export interface CompanyTable {

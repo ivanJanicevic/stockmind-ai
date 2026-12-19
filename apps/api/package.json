@@ -5,7 +5,20 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "echo \"no tests yet\"",
-    "build": "tsc"
+    "test": "tsx --test test/*.test.ts",
+    "build": "tsc",
+    "dev": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "better-auth": "~1.7.30",
+    "hono": "^4.13.24",
+    "kysely": "^0.28.2",
+    "nodemailer": "^7.0.13",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^7.0.8",
+    "@types/pg": "^8.15.4"
   }
 }

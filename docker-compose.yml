@@ -1,8 +1,9 @@
 # Local Postgres and object storage (plan E03, D3 / D4). Dev credentials only.
 #   docker compose up -d
 #   npm run db:migrate && npm run db:seed:demo
-# Logins: postgres/postgres (admin: migrations, test template) and
-# stockmind_app/stockmind_app (the app; row-level security applies).
+# Logins: postgres/postgres (admin: migrations, test template),
+# stockmind_app/stockmind_app (the app; row-level security applies) and
+# stockmind_auth/stockmind_auth (the API's auth module, E04-T1).
 services:
   postgres:
     image: postgres:17
@@ -51,6 +52,14 @@ services:
     volumes:
       - ./docker/minio:/init:ro
     entrypoint: ["/bin/sh", "/init/init.sh"]
+
+  # Dev SMTP for magic-link email (apps/api Mailer): SMTP on 1025, the
+  # inbox at http://localhost:8025. Nothing leaves the machine.
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
 
 volumes:
   pgdata:
