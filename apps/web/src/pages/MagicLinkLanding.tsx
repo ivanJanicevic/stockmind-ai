@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { safeReturn } from '../approvals/api';
 import { useT } from '../i18n/LocaleProvider';
 import { ROUTES } from '../nav/menu';
 import { authClient } from '../session/authClient';
@@ -14,7 +15,7 @@ import { Spinner } from '../ui/Spinner';
 // - no token: the API already verified it and redirected here (or sent
 //   ?error=… if it failed).
 // Then the session is loaded and the guard picks the next screen (home or
-// MFA enrolment).
+// MFA enrolment), or ?return= (the approval card after a step-up, E12-T2).
 export function MagicLinkLanding() {
   const { t } = useT();
   const { reload } = useSession();
@@ -37,7 +38,7 @@ export function MagicLinkLanding() {
         }
       }
       await reload();
-      navigate('/', { replace: true });
+      navigate(safeReturn(params.get('return')) ?? '/', { replace: true });
     })();
   }, [failed, params, reload, navigate]);
 

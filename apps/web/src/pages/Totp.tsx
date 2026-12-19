@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { safeReturn } from '../approvals/api';
 import { useT } from '../i18n/LocaleProvider';
 import { ROUTES } from '../nav/menu';
 import { authClient } from '../session/authClient';
@@ -35,11 +36,14 @@ export function CodeField({ value, onChange, error }: { value: string; onChange:
   );
 }
 
-// Second step of sign-in for users with TOTP set up.
+// Second step of sign-in for users with TOTP set up, and the step-up before
+// a large approval (E12-T2): ?return= is where to go back to (a path of this
+// app only).
 export function TotpVerify() {
   const { t } = useT();
   const { reload } = useSession();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [code, setCode] = useState('');
   const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -54,7 +58,7 @@ export function TotpVerify() {
       return;
     }
     await reload();
-    navigate('/', { replace: true });
+    navigate(safeReturn(params.get('return')) ?? '/', { replace: true });
   };
 
   return (

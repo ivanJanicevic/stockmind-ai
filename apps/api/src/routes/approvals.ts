@@ -80,7 +80,7 @@ export interface PendingApproval {
 }
 
 // The case named by :caseId, as a can() resource of its company.
-const caseParam: ResourceResolver = async (c, tx) => {
+export const caseParam: ResourceResolver = async (c, tx) => {
   const id = c.req.param('caseId');
   if (!id || !UUID.test(id)) return null;
   const row = await tx

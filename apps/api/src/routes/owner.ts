@@ -83,14 +83,14 @@ const HOME_STATES: ApCaseState[] = ['needs_approval', 'held', ...READY, 'in_paym
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const caseRow = (id: string, version: number): SourceRef => ({ locator: { kind: 'row', table: 'ap_case', id, version } });
+export const caseRow = (id: string, version: number): SourceRef => ({ locator: { kind: 'row', table: 'ap_case', id, version } });
 
 // The printed text on the invoice, as the extraction quoted it (line unknown:
 // the document as a whole).
-const printed = (documentId: string | null, quote: unknown): SourceRef[] =>
+export const printed = (documentId: string | null, quote: unknown): SourceRef[] =>
   documentId && typeof quote === 'string' && quote !== '' ? [{ documentId, locator: { kind: 'line', n: 0 }, quote }] : [];
 
-const quoteOf = (payload: unknown, field: string): unknown => {
+export const quoteOf = (payload: unknown, field: string): unknown => {
   if (typeof payload !== 'object' || payload === null) return undefined;
   const v = (payload as Record<string, unknown>)[field];
   return typeof v === 'object' && v !== null ? (v as Record<string, unknown>).quote : undefined;

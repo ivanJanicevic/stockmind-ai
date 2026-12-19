@@ -18,6 +18,7 @@ import { actorOf } from './permissions.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { inboxHandler } from './routes/inbox.js';
 import { companyRoutes } from './routes/companies.js';
+import { evidenceRoutes } from './routes/evidence.js';
 import { ownerRoutes } from './routes/owner.js';
 import { masterDataRoutes } from './routes/masterData.js';
 import { invitationRoutes } from './routes/invitations.js';
@@ -94,6 +95,8 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   app.route('/', masterDataRoutes({ ...deps, auth }));
   app.route('/', invitationRoutes({ ...deps, auth }));
   registerMonthEnd(app, { ...deps, auth });
+  // The approval card's evidence and document downloads (E12-T2, routes/evidence.ts).
+  app.route('/', evidenceRoutes({ ...deps, auth }));
 
   return { app, auth };
 }
