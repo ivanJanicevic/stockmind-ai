@@ -126,6 +126,12 @@ In the prototype, approval is a CLI flag (`--approve`) or a click on a localhost
 
 **Risks / open questions:** Web push on iOS only works for installed PWAs; email is the reliable baseline.
 
+**Seams left open (2026-12-19):** the first cut covers approval requests (email, once per case version per approver) and the daily approvals digest, with per-user preferences (`notification_preference`) and the web-push subscription (`push_subscription`, `public/sw.js`). Not built, each behind a seam in `apps/worker/src/notify/seams.ts`:
+- **Production email provider:** only SMTP exists (`packages/integrations/src/mailer.ts`, Mailpit in dev), because [ADR 001](../decisions/001-hosting.md) is still proposed. The provider is another `Mailer`; bounce and complaint handling needs its webhooks.
+- **Web-push sending:** needs a VAPID / encryption library (e.g. `web-push`); implement `PushSender` and pass it to `configureNotifications`. Until then no push job is sent.
+- **Viber / SMS:** [OQ-39](../open-questions.md) is open.
+- The other events (approval given or rejected, claim sent, SEF deadline, payment batch ready) are not wired yet.
+
 ### E12-T4 — Staff receiving entry point
 **Goal:** Café staff open the same PWA and see only "Receive a delivery".
 

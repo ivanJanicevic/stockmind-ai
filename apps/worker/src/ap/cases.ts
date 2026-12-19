@@ -17,7 +17,7 @@
 // needs_approval or ready. The one exception is an approver's explicit
 // rejection (holdRejectedApproval): a person, not code, holds the case.
 // No case job calls an agent; case.decide only enqueues the hold's explanation
-// and claim draft (claims.ts).
+// and claim draft (claims.ts), and the approvers' notification (notify/jobs.ts).
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -38,6 +38,7 @@ import { draftClaim } from '../../../../packages/agents/src/tasks/draft_claim.js
 import { explainHold } from '../../../../packages/agents/src/tasks/explain_hold.js';
 import { casTransition } from '../casTransition.js';
 import { defineJob, type Retry } from '../defineJob.js';
+import { approvalRequestedJob } from '../notify/jobs.js';
 import { draftClaimJob, explainHoldJob, ownReadingVerified, writtenFor } from './claims.js';
 import { parseDecide, parseMatch, parsePair, type MatchPayload, type PairPayload } from './payloads.js';
 import { CODE_VERSION, currentPairer } from './seams.js';
@@ -641,7 +642,9 @@ export const decideCase = defineJob({
       if (!(await writtenFor(trx, explainHold.name, c.id, c.version))) await explainHoldJob.send(trx, held);
       if (ownReadingVerified(checks) && input.supplier && !(await writtenFor(trx, draftClaim.name, c.id, c.version))) await draftClaimJob.send(trx, held);
     }
-    // TODO(E12): for needs_approval, notify the approvers.
+    // needs_approval: the approvers are notified (E12-T3), once per case
+    // version (the job's key), so a re-decision at the same version sends nothing.
+    if (decision === 'needs_approval') await approvalRequestedJob.send(trx, { orgId: p.orgId, caseId: c.id, version: c.version });
   },
 });
 

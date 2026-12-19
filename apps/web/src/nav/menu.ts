@@ -16,6 +16,7 @@ export const ROUTES = {
   receive: '/receive',
   onboardingNew: '/onboarding/new',
   onboarding: '/onboarding/:companyId',
+  notificationSettings: '/settings/notifications',
   signIn: '/sign-in',
   magicLink: '/auth/magic-link',
   totpVerify: '/auth/totp',

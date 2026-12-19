@@ -8,6 +8,7 @@ import { after, before, describe, test } from 'node:test';
 
 import { sql } from 'kysely';
 
+import { withAdmin } from '../src/tx.js';
 import { createTestDatabase, SKIP_WITHOUT_DB, tenantTables, type TestDatabase } from './helpers.js';
 
 // The only tables outside row-level security, each with its reason. A table
@@ -44,6 +45,11 @@ const AUTH_POLICIES: Record<string, string> = {
   'public.location': 'the names of the locations the user is a member of',
 };
 const AUTH_POLICY = 'auth_own_membership';
+// The digest's organization scan (E12-T3, migrations/20261219_e12t3_notifications):
+// SELECT on organization for stockmind_owner only, so the security-definer
+// function notification_org_ids() can return every organization's id. No login
+// has the role; stockmind_app only gets EXECUTE on the function.
+const SCAN_POLICY = { table: 'public.organization', name: 'notification_scan' };
 
 // The policy expression, normalised so the comparison doesn't depend on how
 // Postgres deparses it: `(org_id = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)`.
@@ -88,8 +94,9 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       // The auth policy, where listed: SELECT only, for stockmind_auth only.
       const isAuth = (p: (typeof own)[number]) => name in AUTH_POLICIES && p.name === AUTH_POLICY && p.cmd === 'SELECT' && p.roles === 'stockmind_auth' && p.with_check === null;
       if (name in AUTH_POLICIES && !own.some(isAuth)) problems.push(`${name}: the ${AUTH_POLICY} policy (SELECT, stockmind_auth only) is missing`);
+      const isScan = (p: (typeof own)[number]) => name === SCAN_POLICY.table && p.name === SCAN_POLICY.name && p.cmd === 'SELECT' && p.roles === 'stockmind_owner' && p.with_check === null;
       // Permissive policies are OR-ed: any other one would widen what a tenant sees.
-      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p) && !isAuth(p))) {
+      for (const p of own.filter((p) => p.permissive === 'PERMISSIVE' && !isTenant(p) && !isAuth(p) && !isScan(p))) {
         problems.push(`${name}: policy ${p.name} (${p.cmd}) is not the tenant filter: using ${p.qual ?? '-'}, with check ${p.with_check ?? '-'}`);
       }
     }
@@ -197,5 +204,21 @@ describe('row-level security in the catalog', { skip: SKIP_WITHOUT_DB }, () => {
       where c.relowner in (select oid from pg_roles where rolname in ('stockmind_app', 'stockmind_auth'))
       order by 1`.execute(t.admin);
     assert.deepEqual(owned.rows, []);
+  });
+
+  test('the digest scan: notification_org_ids() returns organization ids to stockmind_app, which still reads no organization row, and only stockmind_app may execute it', async () => {
+    const org = await withAdmin(t.admin, (trx) => trx.insertInto('organization').values({ name: 'Scan test', kind: 'direct' }).returning('id').executeTakeFirstOrThrow());
+    const { rows: ids } = await sql<{ id: string }>`select notification_org_ids() as id`.execute(t.app);
+    assert.ok(ids.some((r) => r.id === org.id));
+    const { rows: direct } = await sql<{ n: number }>`select count(*)::int as n from organization`.execute(t.app);
+    assert.deepEqual(direct, [{ n: 0 }]);
+    const { rows: grants } = await sql<{ role: string; has: boolean }>`
+      select r.role, has_function_privilege(r.role, 'notification_org_ids()', 'EXECUTE') as has
+      from (values ('stockmind_app'), ('stockmind_auth'), ('stockmind_support')) r (role) order by 1`.execute(t.admin);
+    assert.deepEqual(grants, [
+      { role: 'stockmind_app', has: true },
+      { role: 'stockmind_auth', has: false },
+      { role: 'stockmind_support', has: false },
+    ]);
   });
 });

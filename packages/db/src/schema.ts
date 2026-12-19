@@ -882,6 +882,33 @@ export interface DigestTable {
   sent_at: InstantOrNull;
 }
 
+// ── Notifications (E12-T3) ─────────────────────────────────────────────────
+
+export type NotificationLocale = 'sr-Latn' | 'en';
+export type ApprovalEmail = 'immediate' | 'digest';
+
+export interface NotificationPreferenceTable {
+  id: Id;
+  org_id: string;
+  user_id: string;
+  locale: Defaulted<NotificationLocale>;
+  approval_email: Defaulted<ApprovalEmail>;
+  digest_email: Defaulted<boolean>;
+  push_enabled: Defaulted<boolean>;
+  updated_at: Generated<Date>;
+}
+
+export interface PushSubscriptionTable {
+  id: Id;
+  org_id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  created_at: CreatedAt;
+}
+
 export interface Database {
   organization: OrganizationTable;
   app_user: AppUserTable;
@@ -941,4 +968,7 @@ export interface Database {
   analytics_snapshot: AnalyticsSnapshotTable;
   finding: FindingTable;
   digest: DigestTable;
+
+  notification_preference: NotificationPreferenceTable;
+  push_subscription: PushSubscriptionTable;
 }
