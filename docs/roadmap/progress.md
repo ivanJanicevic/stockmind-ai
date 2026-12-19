@@ -20,7 +20,7 @@ This file shows where the roadmap stands. Update it in the same PR that finishes
 
 A task counts as **done** only once it is `merged`.
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 ## Done or in progress
 
@@ -97,6 +97,7 @@ Last updated: 2026-12-18
 | 2026-12-18 | E03 decisions D1–D10 accepted as recommended ([plan](plans/E03-plan.md)). |
 | 2026-12-18 | E10 rows decided prototype-like: a rejected approval → `held`; a correction can be linked from `held`; `accepted_in_sef` is not re-matched. |
 | 2026-12-18 | Work is merged straight to `main` without review, at the user's request. |
+| 2026-12-19 | [ADR 006](decisions/006-auth.md) accepted: better-auth with Google OAuth plus email magic links, and in-app TOTP for agency admins and bookkeepers. OQ-38 resolved. API: Hono. Web: React + Vite with plain CSS modules. |
 | 2026-12-18 | The three open E10 transitions, prototype-like: a rejected approval moves `needs_approval` → `held`; a corrected invoice can be linked from `held` as well as `rejected_in_sef` (`matching`, version + 1); an `accepted_in_sef` case is not re-matched on changed inputs, only a warning event is recorded. ([E10](epics/E10-ap-pipeline.md)) |
 
 ## Next up

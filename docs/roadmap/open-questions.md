@@ -77,7 +77,7 @@ Owners:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | OQ-36 | Serbian Latin and Cyrillic support of each OCR candidate | OCR choice | E09-T1, ADR 005 | B | Vendor docs + the bake-off | open | |
 | OQ-37 | Which LLM providers offer EU processing and written no-training terms for our use | Model routing table | E02-T2, E06-T3 | A + L | Provider terms | open | |
-| OQ-38 | Does the candidate auth library (e.g. better-auth) meet our needs: TOTP MFA, magic links, sessions? | Auth choice | E04-T1, ADR 006 | C | One-day spike | open | |
+| OQ-38 | Does the candidate auth library (e.g. better-auth) meet our needs: TOTP MFA, magic links, sessions? | Auth choice | E04-T1, ADR 006 | C | One-day spike | resolved | Yes, checked in better-auth 1.7.30's source (github.com/better-auth/better-auth): the `two-factor` plugin (TOTP, 6/8 digits, backup codes), the `magic-link` plugin (`sendMagicLink`, `expiresIn`, hashed tokens) and the Kysely adapter (database sessions). Chosen together with Google OAuth (ADR 006, 2026-12-19). |
 | OQ-39 | Viber Business messaging pricing and Serbian providers | Owner notifications later | E12-T3 | F | Provider quotes | open | |
 | OQ-40 | Does `@jigjoy/mozaik-agent` solve per-call errors, persistence and per-tenant keys? | Whether Mozaik can return to the main path | E02-T6, ADR 003 | A | Package docs once released | open | |
 | OQ-41 | The current e-invoicing and fiscalisation rules in the first neighbouring country we target | Regional expansion | E16-T7 | F | Official sources at the time | open | |
