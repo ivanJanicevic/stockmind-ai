@@ -21,6 +21,7 @@ import { companyRoutes } from './routes/companies.js';
 import { ownerRoutes } from './routes/owner.js';
 import { masterDataRoutes } from './routes/masterData.js';
 import { invitationRoutes } from './routes/invitations.js';
+import { registerMonthEnd } from './routes/monthEnd.js';
 
 export interface AppDeps {
   config: Config;
@@ -92,6 +93,7 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   // E11-T4: suppliers, bank accounts, price lists, items and mapping.
   app.route('/', masterDataRoutes({ ...deps, auth }));
   app.route('/', invitationRoutes({ ...deps, auth }));
+  registerMonthEnd(app, { ...deps, auth });
 
   return { app, auth };
 }
