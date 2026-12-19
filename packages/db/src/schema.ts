@@ -6,6 +6,7 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
+import type { AccessSettings } from '../../domain/src/access.js';
 import type { Decision, Policy } from '../../domain/src/ap.js';
 import type { CheckedPriceListRow, InvoiceDoc, NoteDoc } from '../../domain/src/documents.js';
 import type { Review } from '../../domain/src/findings.js';
@@ -125,6 +126,7 @@ export interface CompanyTable {
   vat_payer: boolean;
   approval_policy: JsonOrNull<Policy>;
   policy_version: Defaulted<number>;
+  access_settings: JsonOrNull<AccessSettings>; // can() settings (domain access.ts); null = defaults
   version: Defaulted<number>;
   created_at: CreatedAt;
 }

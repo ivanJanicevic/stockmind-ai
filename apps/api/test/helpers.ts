@@ -6,10 +6,11 @@
 import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 
 import { adminUrl } from '../../../packages/db/src/client.js';
 import { withAdmin } from '../../../packages/db/src/tx.js';
+import type { Action } from '../../../packages/domain/src/access.js';
 import { createTestDatabase, urlFor, type TestDatabase } from '../../../packages/db/test/helpers.js';
 import { createApp } from '../src/app.js';
 import type { Auth } from '../src/auth.js';
@@ -17,6 +18,7 @@ import { createAuthDb, type AuthDb } from '../src/authDb.js';
 import type { Config } from '../src/config.js';
 import type { MailMessage, Mailer } from '../src/mailer.js';
 import { authMiddleware, type ApiEnv } from '../src/middleware.js';
+import { companyParam, locationParam, requirePermission } from '../src/permissions.js';
 
 export { SKIP_WITHOUT_DB } from '../../../packages/db/test/helpers.js';
 
@@ -72,6 +74,15 @@ export async function createApiTest(): Promise<ApiTest> {
     const companies = await tx.selectFrom('company').select('id').execute();
     return c.json({ orgId: c.get('orgId'), companies: companies.map((x) => x.id) });
   });
+  // Stand-ins for permission-checked endpoints (E04-T2).
+  const tenant = authMiddleware({ ...deps, auth }, { tenant: true });
+  const ok = (c: Context<ApiEnv>) => c.json({ ok: true });
+  app.get('/api/test/companies/:companyId/cases', tenant, requirePermission('case.view', companyParam()), ok);
+  app.post('/api/test/companies/:companyId/sef/accept', tenant, requirePermission('case.accept_in_sef', companyParam()), ok);
+  app.post('/api/test/companies/:companyId/approve', tenant, requirePermission('approval.decide', companyParam()), ok);
+  app.post('/api/test/locations/:locationId/receipts', tenant, requirePermission('receipt.create', locationParam()), ok);
+  app.post('/api/test/locations/:locationId/receipts/confirm', tenant, requirePermission('receipt.confirm', locationParam()), ok);
+  app.get('/api/test/companies/:companyId/unknown', tenant, requirePermission('case.delete' as Action, companyParam()), ok);
   return {
     t,
     authDb,

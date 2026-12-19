@@ -56,6 +56,8 @@
 
   "switcher.label": "Organizacija ili firma",
   "switcher.option": "{name} · {role}",
+  "switcher.company.label": "Firma",
+  "switcher.company.all": "Sve firme",
   "role.agency_admin": "administrator agencije",
   "role.bookkeeper": "knjigovođa",
   "role.client_owner": "vlasnik",

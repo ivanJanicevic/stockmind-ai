@@ -11,6 +11,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 
 import type { Db } from '../../../packages/db/src/client.js';
+import type { Actor } from '../../../packages/domain/src/access.js';
 import { withTenant, type Tx } from '../../../packages/db/src/tx.js';
 import type { Auth } from './auth.js';
 import { loadMemberships, mfaRequired, type AuthDb, type Membership } from './authDb.js';
@@ -28,6 +29,7 @@ export type ApiEnv = {
     principal: Principal;
     orgId: string | undefined; // the X-Org-Id the request runs under
     tx: Tx | undefined; // the withTenant transaction for orgId
+    actor: Actor | undefined; // the memberships in orgId (permissions.ts actorOf)
   };
 };
 

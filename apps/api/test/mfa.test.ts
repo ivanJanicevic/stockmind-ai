@@ -27,7 +27,7 @@ describe('TOTP for agency roles', { skip: SKIP_WITHOUT_DB }, () => {
     const jar = await signInWithMagicLink(api, email, ip);
 
     const me = (await (await send(api.app, '/api/me', { jar })).json()) as { mfa: unknown };
-    assert.deepEqual(me.mfa, { required: true, enrolled: false });
+    assert.deepEqual(me.mfa, { required: true, enrolled: false, verified: false });
     const refused = await send(api.app, '/api/test/protected', { jar });
     assert.equal(refused.status, 403);
     assert.deepEqual(await refused.json(), { error: 'mfa_enrollment_required' });
@@ -48,7 +48,7 @@ describe('TOTP for agency roles', { skip: SKIP_WITHOUT_DB }, () => {
     const verified = await send(api.app, '/api/auth/two-factor/verify-totp', { method: 'POST', body: { code }, jar, ip: '203.0.113.43' });
     assert.equal(verified.status, 200, await verified.clone().text());
 
-    assert.deepEqual(((await (await send(api.app, '/api/me', { jar })).json()) as { mfa: unknown }).mfa, { required: true, enrolled: true });
+    assert.deepEqual(((await (await send(api.app, '/api/me', { jar })).json()) as { mfa: unknown }).mfa, { required: true, enrolled: true, verified: true });
     assert.equal((await send(api.app, '/api/test/protected', { jar })).status, 200);
 
     assert.deepEqual(
@@ -60,6 +60,8 @@ describe('TOTP for agency roles', { skip: SKIP_WITHOUT_DB }, () => {
     // plugin) gives a session that must pass TOTP first.
     const ip2 = '203.0.113.32';
     const again = await signInWithMagicLink(api, email, ip2);
+    const pendingMe = (await (await send(api.app, '/api/me', { jar: again })).json()) as { mfa: unknown };
+    assert.deepEqual(pendingMe.mfa, { required: true, enrolled: true, verified: false }, 'the web guard sends this session to /auth/totp');
     const pending = await send(api.app, '/api/test/protected', { jar: again });
     assert.equal(pending.status, 403);
     assert.deepEqual(await pending.json(), { error: 'mfa_verification_required' });

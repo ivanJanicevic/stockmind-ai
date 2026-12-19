@@ -37,7 +37,7 @@ describe('GET /api/me', { skip: SKIP_WITHOUT_DB }, () => {
     assert.deepEqual(await res.json(), {
       user: { id: userId, email: 'vlasnica@kafe.example', name: 'Vlasnica Kafea' },
       memberships: [{ scope: 'company', id: org.companyId, name: 'Café d.o.o. A', role: 'client_owner', orgId: org.orgId }],
-      mfa: { required: false, enrolled: false },
+      mfa: { required: false, enrolled: false, verified: false },
       locale: 'sr-Latn',
     });
 
@@ -62,7 +62,7 @@ describe('GET /api/me', { skip: SKIP_WITHOUT_DB }, () => {
       { scope: 'org', id: org.orgId, name: 'Agency A', role: 'agency_admin', orgId: org.orgId },
       { scope: 'location', id: other.locationId, name: 'Café B', role: 'receiver', orgId: other.orgId },
     ]);
-    assert.deepEqual(me.mfa, { required: true, enrolled: false });
+    assert.deepEqual(me.mfa, { required: true, enrolled: false, verified: false });
   });
 
   test('sign-out ends the session and is audited', async () => {
