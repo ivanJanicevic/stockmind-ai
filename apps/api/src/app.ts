@@ -17,6 +17,7 @@ import { actorOf } from './permissions.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { inboxHandler } from './routes/inbox.js';
 import { companyRoutes } from './routes/companies.js';
+import { evidenceRoutes } from './routes/evidence.js';
 import { ownerRoutes } from './routes/owner.js';
 
 export interface AppDeps {
@@ -85,6 +86,8 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   // Company onboarding (E07-T1, routes/companies.ts).
   app.route('/api/companies', companyRoutes(authMiddleware({ ...deps, auth }, { tenant: true })));
   app.route('/', ownerRoutes({ ...deps, auth }));
+  // The approval card's evidence and document downloads (E12-T2, routes/evidence.ts).
+  app.route('/', evidenceRoutes({ ...deps, auth }));
 
   return { app, auth };
 }
