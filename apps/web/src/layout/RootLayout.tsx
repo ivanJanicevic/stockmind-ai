@@ -5,7 +5,7 @@ import { useT } from '../i18n/LocaleProvider';
 import { Banner } from '../ui/Banner';
 import styles from './Layout.module.css';
 
-function useOnline(): boolean {
+export function useOnline(): boolean {
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
     const on = () => setOnline(true);

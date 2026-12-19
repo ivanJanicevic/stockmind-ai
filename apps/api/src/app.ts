@@ -17,6 +17,7 @@ import { actorOf } from './permissions.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { inboxHandler } from './routes/inbox.js';
 import { companyRoutes } from './routes/companies.js';
+import { ownerRoutes } from './routes/owner.js';
 
 export interface AppDeps {
   config: Config;
@@ -83,6 +84,7 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   app.get('/api/inbox', authMiddleware({ ...deps, auth }, { tenant: true }), inboxHandler);
   // Company onboarding (E07-T1, routes/companies.ts).
   app.route('/api/companies', companyRoutes(authMiddleware({ ...deps, auth }, { tenant: true })));
+  app.route('/', ownerRoutes({ ...deps, auth }));
 
   return { app, auth };
 }
