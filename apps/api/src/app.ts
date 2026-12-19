@@ -16,6 +16,7 @@ import { authMiddleware, type ApiEnv } from './middleware.js';
 import { actorOf } from './permissions.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { inboxHandler } from './routes/inbox.js';
+import { companyRoutes } from './routes/companies.js';
 
 export interface AppDeps {
   config: Config;
@@ -80,6 +81,8 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
   app.route('/', approvalRoutes({ ...deps, auth }));
   // The cross-company inbox (E11-T2, routes/inbox.ts).
   app.get('/api/inbox', authMiddleware({ ...deps, auth }, { tenant: true }), inboxHandler);
+  // Company onboarding (E07-T1, routes/companies.ts).
+  app.route('/api/companies', companyRoutes(authMiddleware({ ...deps, auth }, { tenant: true })));
 
   return { app, auth };
 }

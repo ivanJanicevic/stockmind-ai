@@ -127,6 +127,7 @@ export interface CompanyTable {
   approval_policy: JsonOrNull<Policy>;
   policy_version: Defaulted<number>;
   access_settings: JsonOrNull<AccessSettings>; // can() settings (domain access.ts); null = defaults
+  onboarding_done: ColumnType<string[], string[] | undefined, string[]>; // completed wizard steps (20261219_e07t1)
   version: Defaulted<number>;
   created_at: CreatedAt;
 }
