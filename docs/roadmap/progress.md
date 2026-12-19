@@ -85,6 +85,26 @@ Last updated: 2026-12-19
 - whether a manual reading with only user sources counts as verified (E10-T6);
 - whether `accepted_in_sef` cases belong in batches (E13 says ready / approved only).
 
+### Merged to main on 2026-12-19 (unverified): login and apps
+
+| Task | Status | Commit | Notes |
+|---|---|---|---|
+| [E04-T1](epics/E04-identity-access-audit.md) Authentication | merged (unverified) | `cb66cc6` | Hono and better-auth 1.7: Google OAuth and email magic links (existing users only); in-app TOTP for agency admins and bookkeepers (our own step, since the plugin only challenges password sign-ins); a `stockmind_auth` role without BYPASSRLS; Mailpit; `GET /api/me`. No per-account TOTP lockout yet. |
+| [E04-T2](epics/E04-identity-access-audit.md) Roles and `can()` | merged (unverified) | `a042fb9` | Six roles, a permission table, `requirePermission`, `GET /api/companies`, `mfa.verified`, audited membership changes. **Check:** only owners and approvers can approve. |
+| [E04-T3](epics/E04-identity-access-audit.md) Invitations | merged (unverified) | `d1114df` | Single-use, 7-day, hashed, revocable links; accepted with Google or a magic link (email must match); removing a member ends their sessions; Team page. An invited bookkeeper has no company assignments until someone sets them (no UI yet). |
+| [E04-T4](epics/E04-identity-access-audit.md) Approvals with identity | merged (unverified) | `0ad23fc` | `POST /api/cases/:id/approvals` (version, decision id, IP, user agent); step-up above 2× the limit within 5 minutes; `GET /api/approvals/pending`. |
+| [E07-T1](epics/E07-master-data-onboarding.md) Onboarding wizard (part) | partial, merged (unverified) | `d771b3c` | 8 resumable steps. Not built: register prefill (OQ-26), SEF connection (OQ-01). **Check:** bookkeepers can't create companies (`can()`); own bank accounts are confirmed immediately. |
+| [E11-T1](epics/E11-bookkeeper-workspace.md) App shell | merged (unverified) | `2a13515` | React + Vite, CSS modules design system, sr-Latn and en, role menus, PWA shell, disclaimer footer. |
+| [E11-T2](epics/E11-bookkeeper-workspace.md) Inbox (part) | partial, merged (unverified) | `464d3af` | Cross-company inbox with filters, counts and the held reason with sources. SEF deadline column empty until E08-T4. |
+| [E11-T4](epics/E11-bookkeeper-workspace.md) Master data screens (part) | partial, merged (unverified) | `083b670` | Suppliers, account confirmation (different person plus a note, re-matches), price lists and CSV import, item mapping. Not built: Excel, scans, policy editor. |
+| [E11-T5](epics/E11-bookkeeper-workspace.md) Month-end and period lock (part) | partial, merged (unverified) | `6ebbb8e` | Checklist; closing and reopening (admin only, audited); triggers refuse case changes and approvals in a closed month. A refused job lands in the dead-letter queue and nothing replays it. |
+| [E12-T1](epics/E12-owner-app-approvals.md) Owner home | merged (unverified) | `2777a6b` | Mobile-first; waiting, held (with explanation) and upcoming; sources per figure; PNG icons and install prompt. |
+| [E12-T2](epics/E12-owner-app-approvals.md) Approval card | merged (unverified) | `c9ee39d` | Evidence with quotes and documents (`/api/cases/:id/evidence`, `/api/documents/:id/content`); confirm dialog; step-up redirect and automatic retry; `case_changed` reload. |
+| [E12-T3](epics/E12-owner-app-approvals.md) Notifications (part) | partial, merged (unverified) | `e9a12bc` | Approval-request emails and the daily digest (worker jobs, idempotent, per-user preferences); push subscription only. Not built: production mail provider (ADR 001), web-push sending, Viber/SMS (OQ-39). |
+| [E12-T5](epics/E12-owner-app-approvals.md) Hold explanations for owners | merged (unverified) | `6c50577` | Held-case detail view; a deterministic sentence per check (sr and en, figures only from check data); agent text re-verified before it is shown. |
+
+**Still blocked:** E11-T3 case detail (E08-T5, E09-T2), E12-T4 receiving entry point (E09-T3), E05 (ADR 001), E08, E09, E13-T2..T5, E15, E16; E06 and E14 are non-code.
+
 ## Decisions taken
 
 | Date | Decision |
@@ -112,12 +132,15 @@ Sizes as in the [README](README.md): S = 3 days, M = 10 days, L = 20 days, the t
 
 | Scope | Implemented (not yet merged) | Merged (unverified) |
 |---|---|---|
-| Whole roadmap, by task count | 0% | ≈ 27% (24¼ of 90) |
-| Whole roadmap, by effort | 0% | ≈ 27% (≈ 211 of 770 days) |
-| Phase 0 (E01–E06, ≈ 232 days) | 0% | ≈ 44% |
+| Whole roadmap, by task count | 0% | ≈ 40% (≈ 36 of 90; partials counted ½) |
+| Whole roadmap, by effort | 0% | ≈ 39% (≈ 300 of 770 days) |
+| Phase 0 (E01–E06, ≈ 232 days) | 0% | ≈ 55% (E04 done) |
 | E01 | 0% | ≈ 90% |
 | E03 | 0% | ≈ 100% (all 6 tasks) |
 | E02 | 0% | ≈ 30% (T1, T4) |
-| E07 | 0% | ≈ 67% (T2, T3, T4, T6) |
+| E04 | 0% | 100% |
+| E07 | 0% | ≈ 75% (T2, T3, T4, T6; T1 partial) |
+| E11 | 0% | ≈ 55% (T1; T2, T4, T5 partial) |
+| E12 | 0% | ≈ 70% (T1, T2, T5; T3 partial) |
 | E10 | 0% | 100% (T1–T6) |
 | E13 | 0% | ≈ 15% (T1) |
