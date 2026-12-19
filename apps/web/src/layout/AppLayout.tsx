@@ -4,13 +4,14 @@ import { useT } from '../i18n/LocaleProvider';
 import { menuFor } from '../nav/menu';
 import { membershipKey, useSession } from '../session/SessionProvider';
 import styles from './Layout.module.css';
+import { CompanySwitcher } from './CompanySwitcher';
 import { OrgSwitcher } from './OrgSwitcher';
 import { LocaleSwitch, ThemeToggle } from './Preferences';
 
 // The signed-in frame: header with switcher and preferences, role menu, page.
 export function AppLayout() {
   const { t } = useT();
-  const { state, selected, signOut } = useSession();
+  const { state, selected, companyId, signOut } = useSession();
   if (state.status !== 'ready') return null;
   const { me } = state;
   const menu = menuFor(selected?.role);
@@ -20,6 +21,8 @@ export function AppLayout() {
       <header className={styles.header}>
         <span className={styles.brand}>{t('app.name')}</span>
         <OrgSwitcher memberships={me.memberships} />
+        {/* Agency roles pick one of their companies (GET /api/companies). */}
+        {selected?.scope === 'org' && <CompanySwitcher key={membershipKey(selected)} />}
         <div className={styles.tools}>
           <LocaleSwitch />
           <ThemeToggle />
@@ -44,7 +47,7 @@ export function AppLayout() {
       )}
       <main id="main" className={styles.main} tabIndex={-1}>
         {/* Remounts every page when the context changes. */}
-        <Outlet key={selected ? membershipKey(selected) : 'none'} />
+        <Outlet key={`${selected ? membershipKey(selected) : 'none'}|${companyId ?? 'all'}`} />
       </main>
     </>
   );

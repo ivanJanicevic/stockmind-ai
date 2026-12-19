@@ -1,5 +1,7 @@
 // The API client. `/api/me` is the session: 401 means "not signed in".
-// Every request sends the selected organisation in X-Org-Id.
+// Every request sends the selected organisation in X-Org-Id. A 403 that says
+// the session still needs MFA calls the MFA handler (a fallback: the route
+// guard already sends such a session to TOTP from /api/me).
 
 import type { Locale } from '../i18n/i18n';
 
@@ -10,12 +12,14 @@ export type Membership = {
   id: string;
   name: string;
   role: string;
+  orgId: string; // what X-Org-Id carries for this membership
 };
 
 export type Me = {
   user: { id: string; email: string; name: string };
   memberships: Membership[];
-  mfa: { required: boolean; enrolled: boolean };
+  // verified: this session passed TOTP or a backup code.
+  mfa: { required: boolean; enrolled: boolean; verified: boolean };
   locale: Locale;
 };
 
@@ -31,8 +35,13 @@ export class ApiError extends Error {
   }
 }
 
+// One entry of GET /api/companies: the companies the user can see in the
+// selected organisation.
+export type Company = { id: string; name: string; pib: string };
+
 let orgId: string | null = null;
 let onUnauthorized: (() => void) | null = null;
+let onMfaRequired: (() => void) | null = null;
 
 export const setOrgId = (id: string | null) => {
   orgId = id;
@@ -44,6 +53,14 @@ export const setUnauthorizedHandler = (handler: (() => void) | null) => {
   onUnauthorized = handler;
 };
 
+// The session provider registers this too: it reloads /api/me, and the
+// guard then sends the user to TOTP enrolment or verification.
+export const setMfaRequiredHandler = (handler: (() => void) | null) => {
+  onMfaRequired = handler;
+};
+
+const MFA_ERRORS = new Set(['mfa_enrollment_required', 'mfa_verification_required']);
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
@@ -53,8 +70,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     onUnauthorized?.();
     throw new UnauthorizedError();
   }
+  if (response.status === 403) {
+    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    if (typeof body?.error === 'string' && MFA_ERRORS.has(body.error)) onMfaRequired?.();
+  }
   if (!response.ok) throw new ApiError(response.status);
   return (await response.json()) as T;
 }
 
 export const fetchMe = () => api<Me>('/api/me');
+
+export const fetchCompanies = async () => (await api<{ companies: Company[] }>('/api/companies')).companies;

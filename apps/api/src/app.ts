@@ -1,15 +1,19 @@
-// The API app: better-auth at /api/auth/*, and GET /api/me (the contract
-// shared with the web shell, E11-T1). Later endpoints use authMiddleware.
+// The API app: better-auth at /api/auth/*, GET /api/me (the contract shared
+// with the web shell, E11-T1) and GET /api/companies (the shell's company
+// switcher, E04-T2). Later endpoints use authMiddleware with { tenant: true }
+// and requirePermission (permissions.ts).
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 
 import type { Db } from '../../../packages/db/src/client.js';
+import { covers } from '../../../packages/domain/src/access.js';
 import { createAuth, type Auth } from './auth.js';
 import type { AuthDb, Membership } from './authDb.js';
 import type { Config } from './config.js';
 import { localeFrom, type Locale, type Mailer } from './mailer.js';
 import { authMiddleware, type ApiEnv } from './middleware.js';
+import { actorOf } from './permissions.js';
 
 export interface AppDeps {
   config: Config;
@@ -21,8 +25,16 @@ export interface AppDeps {
 export interface Me {
   user: { id: string; email: string; name: string };
   memberships: Membership[];
-  mfa: { required: boolean; enrolled: boolean };
+  // verified: this session passed TOTP or a backup code (session.mfa_verified_at).
+  mfa: { required: boolean; enrolled: boolean; verified: boolean };
   locale: Locale;
+}
+
+// One entry of GET /api/companies.
+export interface CompanySummary {
+  id: string;
+  name: string;
+  pib: string;
 }
 
 export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
@@ -44,9 +56,23 @@ export function createApp(deps: AppDeps): { app: Hono<ApiEnv>; auth: Auth } {
 
   app.get('/api/me', authMiddleware({ ...deps, auth }, { allowPendingMfa: true }), (c) => {
     const { user, memberships, mfa } = c.get('principal');
-    const me: Me = { user, memberships, mfa: { required: mfa.required, enrolled: mfa.enrolled }, locale: localeFrom(c.req.header('accept-language')) };
+    const me: Me = { user, memberships, mfa, locale: localeFrom(c.req.header('accept-language')) };
     c.header('Cache-Control', 'no-store');
     return c.json(me);
+  });
+
+  // The companies the actor can see in the selected org: every company for
+  // an agency admin, the assigned ones for a bookkeeper, their own for client
+  // roles (a receiver sees none: only their location). Row-level security
+  // limits the query to the org; covers() (the can() policy) to the scope.
+  app.get('/api/companies', authMiddleware({ ...deps, auth }, { tenant: true }), async (c) => {
+    const tx = c.get('tx');
+    if (!tx) return c.json({ error: 'org_required' }, 400);
+    const actor = await actorOf(c, tx);
+    const rows = await tx.selectFrom('company').select(['id', 'org_id', 'name', 'pib']).orderBy('name').orderBy('id').execute();
+    const companies: CompanySummary[] = rows.filter((r) => covers(actor, { orgId: r.org_id, companyId: r.id })).map(({ id, name, pib }) => ({ id, name, pib }));
+    c.header('Cache-Control', 'no-store');
+    return c.json({ companies });
   });
 
   return { app, auth };

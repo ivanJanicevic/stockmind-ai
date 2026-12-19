@@ -12,6 +12,7 @@ import { loadDataset } from './dataset.js';
 import { documentRepositories } from './documents.js';
 import { itemRepositories } from './items.registry.js';
 import { loadMatchInputs, loadTwoWayInputs } from './matchInputs.js';
+import { addMembership, assignCompany, changeMembershipRole, loadActor, removeMembership, unassignCompany } from './memberships.js';
 import { loadMissingDocuments } from './missingDocuments.js';
 import { addCaseReceipts, caseReceiptIds, freeReceipts, openInvoiceCases, pairingCandidates, receiptsWithNoteNo, receiptUse } from './pairing.js';
 import { loadPlanningParams } from './planning.js';
@@ -23,6 +24,7 @@ import { loadPriceListText, recordPriceListProposal } from './priceListProposals
 export * from './dataset.js';
 export * from './items.js';
 export * from './matchInputs.js';
+export * from './memberships.js';
 export * from './missingDocuments.js';
 export * from './pairing.js';
 export * from './planning.js';
@@ -129,4 +131,22 @@ export const repositories: RepositoryEntry[] = [
     kind: 'write',
     run: (trx, t) => recordPriceListProposal(trx, { documentId: t.documentId, supplierId: t.supplierId, agentCallId: t.caseId, rows: [] }),
   },
+  // memberships.ts (E04-T2). The other org's memberships aren't visible, so
+  // the actor has no role and the changes find no row; a new membership hits
+  // the composite foreign key on the other org's company or location. (An
+  // org membership names only a user, who is global: adding one writes to
+  // the transaction's own org, so it has no cross-tenant case.)
+  {
+    name: 'loadActor',
+    kind: 'read',
+    run: async (trx, t) => {
+      const a = await loadActor(trx, t.orgId, t.userId);
+      return [a.orgRole, ...a.assignedCompanyIds, ...Object.keys(a.companyRoles), ...Object.keys(a.locationRoles)].filter((x) => x !== null);
+    },
+  },
+  { name: 'addMembership', kind: 'write', run: (trx, t) => addMembership(trx, { userId: t.userId }, { scope: 'company', userId: t.userId, companyId: t.companyId, role: 'client_viewer' }) },
+  { name: 'changeMembershipRole', kind: 'write', run: (trx, t) => changeMembershipRole(trx, { userId: t.userId }, { scope: 'org', userId: t.userId, role: 'agency_admin' }) },
+  { name: 'removeMembership', kind: 'write', run: (trx, t) => removeMembership(trx, { userId: t.userId }, { scope: 'org', userId: t.userId }) },
+  { name: 'assignCompany', kind: 'write', run: (trx, t) => assignCompany(trx, { userId: t.userId }, { userId: t.userId, companyId: t.companyId }) },
+  { name: 'unassignCompany', kind: 'write', run: (trx, t) => unassignCompany(trx, { userId: t.userId }, { userId: t.userId, companyId: t.companyId }) },
 ];
