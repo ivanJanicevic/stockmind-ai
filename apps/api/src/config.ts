@@ -3,14 +3,9 @@
 // environment, never from the repo (ADR 006). Every variable is listed in
 // .env.example.
 
-export interface SmtpConfig {
-  host: string;
-  port: number;
-  secure: boolean; // TLS from the start (port 465); false = STARTTLS if offered
-  user: string | undefined;
-  password: string | undefined;
-  from: string;
-}
+import type { SmtpConfig } from '../../../packages/integrations/src/mailer.js';
+
+export type { SmtpConfig };
 
 export interface Config {
   port: number;
@@ -21,6 +16,9 @@ export interface Config {
   databaseAuthUrl: string; // stockmind_auth: better-auth's own pool
   google: { clientId: string; clientSecret: string };
   smtp: SmtpConfig;
+  // VAPID_PUBLIC_KEY (E12-T3): the web-push application server key the
+  // browser subscribes with; absent = web push is off.
+  vapidPublicKey?: string;
 }
 
 export const DEFAULT_PORT = 3001; // the web dev server proxies /api here
@@ -51,6 +49,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       password: optional('SMTP_PASSWORD'),
       from: need('MAIL_FROM'),
     },
+    ...(optional('VAPID_PUBLIC_KEY') ? { vapidPublicKey: optional('VAPID_PUBLIC_KEY')! } : {}),
   };
   if (missing.length) throw new Error(`missing environment variables: ${missing.join(', ')}`);
   if (config.authSecret.length < 32) throw new Error('BETTER_AUTH_SECRET must be at least 32 characters');

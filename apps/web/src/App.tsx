@@ -20,6 +20,7 @@ import { SignIn } from './pages/SignIn';
 import { Team } from './pages/Team';
 import { TotpEnrol, TotpVerify } from './pages/Totp';
 import { RequireSession } from './session/RequireSession';
+import { NotificationSettings } from './settings/NotificationSettings';
 import { SessionProvider } from './session/SessionProvider';
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -62,6 +63,7 @@ export function AppRoutes() {
             <Route path={ROUTES.onboardingNew} element={<OnboardingWizard />} />
             <Route path={ROUTES.onboarding} element={<OnboardingWizard />} />
             <Route path={ROUTES.team} element={<Team />} />
+            <Route path={ROUTES.notificationSettings} element={<NotificationSettings />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Route>

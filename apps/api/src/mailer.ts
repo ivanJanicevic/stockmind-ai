@@ -1,34 +1,10 @@
-// Outgoing email. The interface is what the auth module needs; in dev the SMTP
-// implementation talks to the Mailpit container (docker-compose.yml, web UI on
-// http://localhost:8025). Tests pass a recording Mailer instead.
+// Outgoing email for the auth module. The Mailer interface and the SMTP
+// implementation are shared with the worker (packages/integrations/src/mailer.ts);
+// this file keeps the API's own templates. Tests pass a recording Mailer.
 
-import nodemailer from 'nodemailer';
+import type { MailMessage } from '../../../packages/integrations/src/mailer.js';
 
-import type { SmtpConfig } from './config.js';
-
-export interface MailMessage {
-  to: string;
-  subject: string;
-  text: string;
-}
-
-export interface Mailer {
-  send(message: MailMessage): Promise<void>;
-}
-
-export function smtpMailer(config: SmtpConfig): Mailer {
-  const transport = nodemailer.createTransport({
-    host: config.host,
-    port: config.port,
-    secure: config.secure,
-    ...(config.user ? { auth: { user: config.user, pass: config.password ?? '' } } : {}),
-  });
-  return {
-    async send(message) {
-      await transport.sendMail({ from: config.from, ...message });
-    },
-  };
-}
+export { smtpMailer, type MailMessage, type Mailer } from '../../../packages/integrations/src/mailer.js';
 
 export type Locale = 'sr-Latn' | 'en';
 

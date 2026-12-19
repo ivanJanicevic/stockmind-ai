@@ -31,6 +31,7 @@ import * as e04t4ApprovalIdentity from './20261219_e04t4_approval_identity.js';
 import * as e07t1CompanyOnboarding from './20261219_e07t1_company_onboarding.js';
 import * as e04t3Invitations from './20261219_e04t3_invitations.js';
 import * as e11t5PeriodLock from './20261219_e11t5_period_lock.js';
+import * as e12t3Notifications from './20261219_e12t3_notifications.js';
 
 export const migrations: Record<string, Migration> = {
   '0001_roles': roles,
@@ -59,4 +60,5 @@ export const migrations: Record<string, Migration> = {
   '20261219_e07t1_company_onboarding': e07t1CompanyOnboarding,
   '20261219_e04t3_invitations': e04t3Invitations,
   '20261219_e11t5_period_lock': e11t5PeriodLock,
+  '20261219_e12t3_notifications': e12t3Notifications,
 };

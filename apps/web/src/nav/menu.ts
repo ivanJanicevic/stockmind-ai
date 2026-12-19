@@ -19,6 +19,7 @@ export const ROUTES = {
   onboarding: '/onboarding/:companyId',
   team: '/team',
   invite: '/invite/:token',
+  notificationSettings: '/settings/notifications',
   signIn: '/sign-in',
   magicLink: '/auth/magic-link',
   totpVerify: '/auth/totp',

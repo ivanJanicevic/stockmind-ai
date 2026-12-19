@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from 'react-router-dom';
 
 import { useT } from '../i18n/LocaleProvider';
-import { menuFor } from '../nav/menu';
+import { menuFor, ROUTES } from '../nav/menu';
 import { membershipKey, useSession } from '../session/SessionProvider';
 import styles from './Layout.module.css';
 import { CompanySwitcher } from './CompanySwitcher';
@@ -26,6 +26,9 @@ export function AppLayout() {
         <div className={styles.tools}>
           <LocaleSwitch />
           <ThemeToggle />
+          <NavLink to={ROUTES.notificationSettings} className={styles.linkButton}>
+            {t('nav.notificationSettings')}
+          </NavLink>
           <span className={styles.user}>{me.user.name || me.user.email}</span>
           <button type="button" className={styles.linkButton} onClick={() => void signOut()}>
             {t('user.signOut')}
