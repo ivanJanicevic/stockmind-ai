@@ -701,6 +701,11 @@ export interface ApprovalTable {
   reason: string | null;
   amount: Money;
   decided_at: CreatedAt;
+  // E04-T4: the needs_approval decision approved or rejected, and the request.
+  decision_id: Generated<string | null>;
+  input_hash: Generated<string | null>;
+  ip: Generated<string | null>;
+  user_agent: Generated<string | null>;
 }
 
 export interface SefActionTable {
